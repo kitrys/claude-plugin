@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "kitrys": {
+      "type": "http",
+      "url": "${KITRYS_MCP_URL:-https://api.kitrys.com/api/v1/public/mcp}",
+      "headers": {
+        "Authorization": "Bearer ${KITRYS_TOKEN}",
+        "X-Kitrys-Agent-Key": "${KITRYS_AGENT_KEY:-}"
+      }
+    },
+    "kitrys-seances": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-mcp.mjs"
+      ],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_SESSION_KEY": "${user_config.session_key}"
+      }
+    }
+  }
+}

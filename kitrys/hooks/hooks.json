@@ -1,0 +1,30 @@
+{
+  "description": "Kitrys : suivre les séances Claude Code des dossiers que la personne a rattachés à un projet (rien ne part tant que le dossier n'est pas rattaché).",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" session-start", "timeout": 5 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" prompt", "timeout": 5 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "AskUserQuestion", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" question-ask", "timeout": 8 } ] },
+      { "matcher": "Agent|Task", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" subagent-start", "async": true, "timeout": 10 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "TodoWrite|TaskCreate|TaskUpdate|mcp__ccd_turn__update_plan", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" tasks", "async": true, "timeout": 10 } ] },
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" bash", "async": true, "timeout": 10 } ] },
+      { "matcher": "AskUserQuestion", "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" question", "async": true, "timeout": 10 } ] }
+    ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" subagent-stop", "async": true, "timeout": 10 } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" turn-end", "async": true, "timeout": 15 } ] },
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" wait-inbox", "asyncRewake": true, "timeout": 3600 } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/kitrys-hook.mjs\" session-end", "async": true, "timeout": 10 } ] }
+    ]
+  }
+}

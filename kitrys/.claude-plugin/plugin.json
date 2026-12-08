@@ -1,0 +1,17 @@
+{
+  "name": "kitrys",
+  "version": "0.4.0",
+  "description": "Travailler dans un projet Kitrys (lire le projet, créer et relier des tâches, remonter son travail), déposer des CV dans le vivier, et suivre ses séances Claude Code (demandes, tâches, sous-agents, commits) dans les projets rattachés.",
+  "author": {
+    "name": "Kitrys"
+  },
+  "userConfig": {
+    "session_key": {
+      "type": "string",
+      "title": "Clé Kitrys (Projets Claude)",
+      "description": "Votre clé personnelle, créée dans Kitrys (Projets Claude → Créer ma clé). Facultative si KITRYS_TOKEN ou ~/.kitrys/jeton existe déjà.",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}

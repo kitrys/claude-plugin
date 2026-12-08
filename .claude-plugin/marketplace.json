@@ -1,0 +1,11 @@
+{
+  "name": "kitrys",
+  "owner": { "name": "Kitrys" },
+  "plugins": [
+    {
+      "name": "kitrys",
+      "source": "./kitrys",
+      "description": "Suivre ses séances Claude Code dans Kitrys (Projets Claude), répondre à Claude et lui confier des tâches depuis Kitrys."
+    }
+  ]
+}
