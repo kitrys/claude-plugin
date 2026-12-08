@@ -8,7 +8,7 @@ une tâche du backlog depuis Kitrys.
 
 1. Sur kitrys.com, ouvrez **Projets Claude** et cliquez sur **Créer ma clé** ; copiez-la.
 2. Ajoutez ce dépôt comme catalogue de plugins :
-   - app Claude (Réglages → Plugins → Add → *Add from a repository*) : `kitrys/claude-plugin`
+   - app Claude (page Plugins → bouton *Add* → *Add marketplace*) : `kitrys/claude-plugin`
    - ou dans Claude Code : `/plugin marketplace add kitrys/claude-plugin`
 3. Installez le plugin **kitrys** (`/plugin install kitrys@kitrys`) et collez votre clé quand elle est demandée.
 4. Relancez Claude Code, ouvrez votre dossier, puis rattachez-le à un projet dans Kitrys.
