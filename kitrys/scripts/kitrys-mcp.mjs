@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Kitrys : petit serveur MCP (stdio, JSON-RPC 2.0 ligne par ligne, aucune dépendance) livré par le plugin.
-// Il expose un seul outil, `kitrys_planifier`, qui enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
+// Il expose `kitrys_planifier` (lot 4b) et `kitrys_historique` (lot 4c), le premier enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
 // Un outil MCP passe là où une commande Bash écrite en heredoc est refusée par le classificateur du mode automatique de Claude Code.
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { cmdPlan } from './kitrys-hook.mjs';
+import { cmdHistory, cmdPlan } from './kitrys-hook.mjs';
 
 export const TOOL = {
   name: 'kitrys_planifier',
@@ -24,6 +24,12 @@ export const TOOL = {
   },
 };
 
+export const HISTORY_TOOL = {
+  name: 'kitrys_historique',
+  description: 'Envoie à Kitrys la liste des séances Claude Code passées de cet ordinateur (titres seulement, jamais le contenu) pour que la personne coche dans Kitrys celles à reprendre, et reprend celles déjà cochées. À appeler seulement quand la personne tape /kitrys:historique.',
+  inputSchema: { type: 'object', properties: {} },
+};
+
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
@@ -34,10 +40,14 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.3.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.5.0' } });
     case 'ping': return ok(id, {});
-    case 'tools/list': return ok(id, { tools: [TOOL] });
+    case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL] });
     case 'tools/call': {
+      if (params?.name === HISTORY_TOOL.name) {
+        const text = await cmdHistory();
+        return ok(id, { content: [{ type: 'text', text }], isError: /^(Aucune clé|La liste n’a pas)/.test(text) });
+      }
       if (params?.name !== TOOL.name) return fail(id, -32602, `Outil inconnu : ${String(params?.name).slice(0, 60)}`);
       const { sid, ...plan } = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
       const text = await cmdPlan(typeof sid === 'string' ? sid : '', JSON.stringify(plan));

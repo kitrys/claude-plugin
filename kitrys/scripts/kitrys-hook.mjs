@@ -118,24 +118,28 @@ async function enqueue(st, events) {
   await withLock('verrou', () => {
     const cur = readState(st.sid) || st;
     const lines = readQueue();
-    for (const [kind, data] of events) {
+    for (const [kind, data, at] of events) {
       cur.seq = (cur.seq || 0) + 1;
-      lines.push({ k: `${cur.sid}:${cur.seq}`, repo: cur.repo.hash, q: nowMs(), e: { sid: cur.sid, seq: cur.seq, at: new Date(nowMs()).toISOString(), kind, data } });
+      lines.push({ k: `${cur.sid}:${cur.seq}`, repo: cur.repo.hash, q: nowMs(), e: { sid: cur.sid, seq: cur.seq, at: at || new Date(nowMs()).toISOString(), kind, data } });
     }
     writeQueue(trimQueue(lines));
-    writeState(cur.sid, { ...cur, ...st, seq: cur.seq, tasks: st.tasks ?? cur.tasks, lastTasks: st.lastTasks ?? cur.lastTasks, pos: st.pos ?? cur.pos, lastCommit: st.lastCommit ?? cur.lastCommit });
+    writeState(cur.sid, { ...cur, ...st, seq: cur.seq, caughtUp: st.caughtUp ?? cur.caughtUp, tasks: st.tasks ?? cur.tasks, lastTasks: st.lastTasks ?? cur.lastTasks, pos: st.pos ?? cur.pos, lastCommit: st.lastCommit ?? cur.lastCommit });
   });
 }
 
 /** La séance connue, ou créée à la volée (plugin installé en cours de route) avec un `session_start` de reprise. */
-async function ensureSession(input) {
+async function ensureSession(input, { currentPrompt } = {}) {
   const sid = safeSid(input.session_id);
   if (!sid) return null;
   let st = readState(sid);
   if (!st) {
     const repo = repoIdentity(input.cwd);
     st = { sid, seq: 0, pos: 0, linked: !!depots()[repo.hash]?.linked, textLevel: depots()[repo.hash]?.textLevel || 'title', repo, tasks: [], createdAt: nowMs(), lastCommit: headOf(input.cwd) };
-    await enqueue(st, [['session_start', startData(repo, input, 'resume')]]);
+    // Lot 4c (H1) : la personne agit dans cette séance, qui remonte en entier, ce qui précède l'installation compris.
+    const up = catchUpEvents(input, st, { currentPrompt });
+    st.caughtUp = true;
+    if (up.pos !== undefined) st.pos = up.pos;
+    await enqueue(st, [['session_start', startData(repo, input, 'resume')], ...up]);
     st = readState(sid) || st;
   }
   return st;
@@ -174,7 +178,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.3.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.5.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -272,6 +276,95 @@ export function readTranscript(path, pos = 0) {
   return out;
 }
 const capKeys = (obj, n) => Object.fromEntries(Object.entries(obj).slice(0, n));
+
+// ── Rattrapage d'une séance : lecture de tout le transcript (lot 4c) ────
+
+export const CATCHUP_MAX_PROMPTS = 300;
+export const CATCHUP_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Le texte d'une vraie demande tapée, ou null (résultat d'outil, message vide). */
+function promptTextOf(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.some((c) => c?.type === 'tool_result')) return null;
+  const t = content.filter((c) => c?.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+  return t || null;
+}
+
+/**
+ * Relit un transcript (les `maxBytes` derniers octets au plus) et rend les demandes passées, dans l'ordre : `{ text, at, endAt, toolCounts, usage, endPos }`,
+ * avec `pos` (fin de la dernière ligne complète), `cwd`, `startedAt`, `endedAt` et `dropped` (demandes au-delà du plafond, les plus anciennes).
+ * Les messages ajoutés par Claude Code (`INJECTED`) ne sont jamais des demandes.
+ */
+export function readHistory(path, { maxBytes = CATCHUP_MAX_BYTES, maxPrompts = CATCHUP_MAX_PROMPTS } = {}) {
+  const out = { turns: [], pos: 0, dropped: 0, cwd: '', startedAt: '', endedAt: '', truncated: false };
+  let buf; let mtime = nowMs();
+  try { buf = readFileSync(path); mtime = statSync(path).mtimeMs; } catch { return out; }
+  const end = buf.lastIndexOf(0x0a) + 1;
+  if (!end) return out;
+  out.pos = end;
+  let at = Math.max(0, end - maxBytes);
+  if (at > 0) { out.truncated = true; const nl = buf.indexOf(0x0a, at); at = nl < 0 || nl >= end ? end : nl + 1; }
+  let cur = null;
+  while (at < end) {
+    let nl = buf.indexOf(0x0a, at); if (nl < 0 || nl >= end) nl = end - 1;
+    const line = buf.subarray(at, nl).toString('utf8'); const lineEnd = nl + 1; at = lineEnd;
+    if (!line.trim()) continue;
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o.isSidechain) continue;
+    if (!out.cwd && typeof o.cwd === 'string') out.cwd = o.cwd;
+    const when = typeof o.timestamp === 'string' && Number.isFinite(Date.parse(o.timestamp)) ? new Date(o.timestamp).toISOString() : '';
+    if (when) { if (!out.startedAt) out.startedAt = when; out.endedAt = when; }
+    if (o.type === 'user' && o.message && !o.isMeta) {
+      const text = promptTextOf(o.message.content);
+      if (text === null || INJECTED.test(text)) continue;
+      cur = { text, at: when || new Date(mtime).toISOString(), endAt: when || new Date(mtime).toISOString(), toolCounts: {}, usage: {}, seen: new Set(), endPos: lineEnd };
+      out.turns.push(cur);
+    } else if (o.type === 'assistant' && o.message && cur) {
+      if (when) cur.endAt = when;
+      for (const c of Array.isArray(o.message.content) ? o.message.content : []) if (c?.type === 'tool_use' && c.name) { const k = String(c.name).slice(0, 60); cur.toolCounts[k] = (cur.toolCounts[k] || 0) + 1; }
+      const u = o.message.usage; const mid = o.message.id;
+      if (u && !(mid && cur.seen.has(mid))) {
+        if (mid) cur.seen.add(mid);
+        const m = String(o.message.model || 'inconnu').slice(0, 60);
+        const t = (cur.usage[m] ??= { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+        t.input += u.input_tokens | 0; t.output += u.output_tokens | 0; t.cacheWrite += u.cache_creation_input_tokens | 0; t.cacheRead += u.cache_read_input_tokens | 0;
+      }
+    }
+  }
+  if (out.turns.length > maxPrompts) { out.dropped = out.turns.length - maxPrompts; out.turns = out.turns.slice(-maxPrompts); }
+  for (const t of out.turns) delete t.seen;
+  return out;
+}
+
+/**
+ * Les événements de reprise d'une séance (`prompt`, `turn_end`, `history_cut`), chacun daté de l'heure du transcript et marqué `replay`.
+ * `complete` : le dernier tour est fini (séance reprise) ; sinon il est en cours (pas de `turn_end`, la position s'arrête après sa demande).
+ * Rend un tableau d'événements `[kind, data, at]` avec une propriété `pos` : où `turn-end` doit reprendre sa lecture.
+ */
+export function replayEvents(hist, level, { complete = true } = {}) {
+  const events = [];
+  if (hist.dropped > 0) events.push(['history_cut', { dropped: hist.dropped, replay: true }, hist.turns[0]?.at]);
+  hist.turns.forEach((t, i) => {
+    events.push(['prompt', { text: cutForLevel(t.text, level), chars: t.text.length, replay: true }, t.at]);
+    if (complete || i < hist.turns.length - 1) events.push(['turn_end', { toolCounts: capKeys(t.toolCounts, 60), usage: capKeys(t.usage, 6), replay: true }, t.endAt]);
+  });
+  const last = hist.turns[hist.turns.length - 1];
+  events.pos = complete || !last ? hist.pos : last.endPos;
+  return events;
+}
+
+/** H1 : l'historique de la séance en cours, pour une séance inconnue du plugin. `currentPrompt` : la demande en cours de saisie (jamais reprise ici, elle part en direct). */
+function catchUpEvents(input, st, { currentPrompt, complete } = {}) {
+  const tp = input.transcript_path ? String(input.transcript_path) : '';
+  if (!tp || !existsSync(tp)) return Object.assign([], { pos: undefined });
+  const hist = readHistory(tp);
+  const lastIsCurrent = currentPrompt !== undefined && hist.turns.length && hist.turns[hist.turns.length - 1].text === currentPrompt;
+  if (lastIsCurrent) hist.turns.pop();
+  const level = levelOf(st);
+  // Le dernier tour est en cours quand un autre hook que `prompt` ou `session-start` nous réveille ; avec une demande en cours de saisie, le tour d'avant est fini.
+  const events = replayEvents(hist, level, { complete: complete ?? (currentPrompt !== undefined) });
+  return events;
+}
 
 // ── Commandes des hooks ──────────────────────────────────────────────────
 
@@ -454,7 +547,12 @@ async function cmdSessionStart(input, token) {
   const known = readState(sid);
   const st = { ...(known || { sid, seq: 0, pos: 0, tasks: [], createdAt: nowMs(), lastCommit: headOf(input.cwd) }), sid, repo, cwd: undefined };
   delete st.cwd;
-  await enqueue(st, [['session_start', startData(repo, input, input.source)]]);
+  // Lot 4c (H1) : une séance reprise (`--resume`, compactée, bifurquée) que le plugin ne connaît pas remonte en entier ; une séance neuve n'a rien à rattraper.
+  const up = !known && ['resume', 'compact', 'fork'].includes(input.source) ? catchUpEvents(input, { ...st, textLevel: depots()[repo.hash]?.textLevel || 'title' }, { complete: true }) : Object.assign([], { pos: undefined });
+  st.caughtUp = true;
+  if (up.pos !== undefined) st.pos = up.pos;
+  await enqueue(st, [['session_start', startData(repo, input, input.source)], ...up]);
+  spawnHistory();
   const res = await resolveRepo(token, repo);
   if (res.status === 200 && res.json?.state === 'linked') {
     const textLevel = res.json.capture?.textLevel || 'title';
@@ -499,8 +597,8 @@ export function levelOf(st) {
 export const INJECTED = /^\s*<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|bash-(input|stdout|stderr))\b/;
 
 async function cmdPrompt(input, token) {
-  const st = await ensureSession(input); if (!st) return;
   const raw = String(input.prompt ?? '');
+  const st = await ensureSession(input, { currentPrompt: INJECTED.test(raw) ? undefined : raw }); if (!st) return;
   if (INJECTED.test(raw)) return;
   // Coupé ici, selon le niveau choisi (titre par défaut, même pour un dossier pas encore rattaché) : le texte au-delà ne quitte jamais le Mac.
   await enqueue(st, [['prompt', { text: cutForLevel(raw, levelOf(st)), chars: raw.length }]]);
@@ -603,6 +701,100 @@ export async function cmdLink(projectId, cwd = process.cwd()) {
   return `C’est fait : ce dossier est rattaché au projet « ${res.json.project?.title ?? ''} ». Les séances suivantes y seront visibles (les titres des demandes seulement).`;
 }
 
+// ── Séances passées, sur demande de la personne seulement (lot 4c, H2 et H4) ──
+
+export const HISTORY_MAX_FILES = 2000;
+export const HISTORY_MAX_DAYS = 180;
+export const HISTORY_BATCH = 500;
+export const HISTORY_FILE_MAX_BYTES = 50 * 1024 * 1024;
+const claudeProjects = () => join(process.env.KITRYS_CLAUDE_DIR || join(homedir(), '.claude'), 'projects');
+
+/** Les transcripts `~/.claude/projects/*\/*.jsonl` des 180 derniers jours, les plus récents d'abord, 2 000 au plus. Lecture seule. */
+export function listTranscripts() {
+  const out = [];
+  const limit = nowMs() - HISTORY_MAX_DAYS * 86400000;
+  let dirs = [];
+  try { dirs = readdirSync(claudeProjects()); } catch { return out; }
+  for (const d of dirs) {
+    let files = [];
+    try { files = readdirSync(join(claudeProjects(), d)); } catch { continue; }
+    for (const f of files) {
+      if (!f.endsWith('.jsonl')) continue;
+      const sid = safeSid(f.slice(0, -6)); if (!sid) continue;
+      const path = join(claudeProjects(), d, f);
+      try { const m = statSync(path).mtimeMs; if (m >= limit) out.push({ sid, path, mtime: m }); } catch { /* fichier disparu */ }
+    }
+  }
+  return out.sort((a, b) => b.mtime - a.mtime).slice(0, HISTORY_MAX_FILES);
+}
+
+/** Une ligne d'inventaire : jamais le texte d'une demande, seulement la première en titre de 80 signes (secrets filtrés). Null si la séance est vide ou trop lourde. */
+export function inventoryLine(t, repoOf = repoIdentity) {
+  let size = 0; try { size = statSync(t.path).size; } catch { return null; }
+  if (size > HISTORY_FILE_MAX_BYTES) return null;
+  const h = readHistory(t.path, { maxBytes: HISTORY_FILE_MAX_BYTES, maxPrompts: 1e9 });
+  if (!h.turns.length) return null;
+  const repo = repoOf(h.cwd || process.cwd());
+  const title = cutForLevel(h.turns[0].text, 'title');
+  return { sid: t.sid, repo: { hash: repo.hash, name: repo.name }, startedAt: h.turns[0].at, endedAt: h.endedAt || h.turns[h.turns.length - 1].endAt, prompts: h.turns.length, ...(title ? { title } : {}) };
+}
+
+/** H4 : rejoue les séances cochées dans Kitrys, puis les déclare envoyées. Une séance dont le dossier n'est pas rattaché reste « cochée ». Rend `{ sent, waiting }`. */
+export async function sendChosen(token) {
+  const res = await api('GET', 'history/chosen', token, null, 5000);
+  const items = res.status === 200 && Array.isArray(res.json?.items) ? res.json.items : [];
+  const out = { sent: 0, waiting: 0 };
+  if (!items.length) return out;
+  const byFile = new Map(listTranscripts().map((t) => [t.sid, t.path]));
+  const doneSids = [];
+  for (const it of items.slice(0, 50)) {
+    const sid = safeSid(it.sid); if (!sid || !/^[a-f0-9]{64}$/.test(String(it.repo))) continue;
+    if (!depots()[it.repo]?.linked) { out.waiting++; continue; }
+    if (!readState(sid)?.seq) {
+      const path = byFile.get(sid);
+      if (!path) { doneSids.push(sid); continue; } // transcript disparu : rien à rejouer
+      const h = readHistory(path, { maxBytes: HISTORY_FILE_MAX_BYTES });
+      if (!h.turns.length) { doneSids.push(sid); continue; }
+      const level = depots()[it.repo]?.textLevel || 'title';
+      const st = { sid, seq: 0, pos: h.pos, linked: true, textLevel: level, repo: { hash: it.repo, name: String(it.name || 'dossier').slice(0, 100) }, tasks: [], createdAt: nowMs(), caughtUp: true, lastCommit: '' };
+      const first = h.turns[0].at; const last = h.turns[h.turns.length - 1];
+      await enqueue(st, [['session_start', { repo: st.repo, branch: '', version: '', source: 'resume', replay: true }, first], ...replayEvents(h, level, { complete: true }), ['session_end', { reason: 'history', replay: true }, last.endAt]]);
+    }
+    await flush({ retryDelays: process.env.KITRYS_RETRY_MS === '0' ? [] : [2000] }); // une seule reprise rapide : la suite attend le prochain passage
+    if (!readQueue().some((l) => l.e.sid === sid)) doneSids.push(sid); else out.waiting++;
+  }
+  if (doneSids.length) { const r = await api('POST', 'history/sent', token, { sids: doneSids }, 5000); if (r.status === 200) out.sent = doneSids.length; }
+  return out;
+}
+
+function spawnHistory() {
+  if (process.env.KITRYS_NO_SPAWN === '1') return;
+  try { spawn(process.execPath, [fileURLToPath(import.meta.url), 'historique-choisi'], { detached: true, stdio: 'ignore', env: process.env }).unref(); } catch (e) { log(`reprise non lancée : ${e?.message}`); }
+}
+
+/** `kitrys_historique` : reprend les séances cochées, puis envoie la liste des séances passées (sans texte) pour que la personne coche dans Kitrys. Rend une phrase pour Claude. */
+export async function cmdHistory() {
+  const token = readToken();
+  if (!token) return 'Aucune clé Kitrys n’est configurée : rien n’a été envoyé.';
+  const chosen = await sendChosen(token);
+  const cache = new Map();
+  const repoOf = (cwd) => cache.get(cwd) ?? (cache.set(cwd, repoIdentity(cwd)), cache.get(cwd));
+  const known = (sid) => !!readState(sid);
+  const lines = listTranscripts().filter((t) => !known(t.sid)).map((t) => inventoryLine(t, repoOf)).filter(Boolean);
+  let url = '';
+  for (let i = 0; i < lines.length; i += HISTORY_BATCH) {
+    const res = await api('POST', 'history/inventory', token, { items: lines.slice(i, i + HISTORY_BATCH) }, 20000);
+    if (res.status !== 200) return `La liste n’a pas pu être envoyée (${res.json?.code || res.status || 'réseau'}). Réessayez plus tard.`;
+    url = String(res.json?.url || url);
+  }
+  const parts = [];
+  if (chosen.sent) parts.push(`${chosen.sent} séance${chosen.sent > 1 ? 's' : ''} cochée${chosen.sent > 1 ? 's' : ''} reprise${chosen.sent > 1 ? 's' : ''} dans Kitrys.`);
+  if (chosen.waiting) parts.push(`${chosen.waiting} séance${chosen.waiting > 1 ? 's' : ''} cochée${chosen.waiting > 1 ? 's attendent' : ' attend'} que leur dossier soit rattaché à un projet Kitrys.`);
+  if (lines.length) parts.push(`J’ai envoyé la liste de ${lines.length} séance${lines.length > 1 ? 's' : ''} passée${lines.length > 1 ? 's' : ''} (titres seulement). Cochez dans Kitrys celles à reprendre : ${url}. Puis retapez /kitrys:historique, ou ouvrez une nouvelle séance : les séances cochées remontent.`);
+  else parts.push('Aucune séance passée à proposer.');
+  return parts.join(' ');
+}
+
 const COMMANDS = { 'session-start': cmdSessionStart, prompt: cmdPrompt, tasks: cmdTasks, 'subagent-start': cmdSubagentStart, 'subagent-stop': cmdSubagentStop, bash: cmdBash, question: cmdQuestion, 'turn-end': cmdTurnEnd, 'question-ask': cmdQuestionAsk, 'wait-answer': cmdWaitAnswer, 'wait-inbox': cmdWaitInbox, 'session-end': cmdSessionEnd };
 
 export async function main(argv) {
@@ -610,6 +802,7 @@ export async function main(argv) {
   try {
     if (cmd === 'envoyer') { await flush(); return 0; }
     if (cmd === 'planifier') { console.log(await cmdPlan(argv[1], await readRaw())); return 0; }
+    if (cmd === 'historique-choisi') { const t = readToken(); if (t) await sendChosen(t); return 0; }
     if (cmd === 'rattacher') { console.log(await cmdLink(argv[1])); return 0; }
     const run = COMMANDS[cmd];
     if (!run) return 0;
