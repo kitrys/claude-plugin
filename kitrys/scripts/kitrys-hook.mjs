@@ -4,9 +4,9 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { filterSecrets } from './secret-filter.mjs';
 
 export const QUEUE_MAX_BYTES = 5 * 1024 * 1024;
@@ -156,11 +156,13 @@ async function api(method, path, token, body, timeoutMs = 10000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${apiBase()}/public/ai-sessions/${path}`, { method, signal: ctl.signal, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const res = await fetch(`${apiBase()}/public/ai-sessions/${path}`, { method, signal: ctl.signal, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     let json = null; try { json = await res.json(); } catch { json = null; }
     return { status: res.status, json };
   } catch (e) { return { status: 0, json: null, error: String(e?.name || e) }; } finally { clearTimeout(timer); }
 }
+
+export const NOT_CONNECTED = 'Kitrys n’est pas encore connecté : tapez /kitrys:connecter.';
 
 const isPaused = () => (readJson(file('pause.json'), { until: 0 }).until || 0) > nowMs();
 
@@ -178,7 +180,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.5.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.9.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -251,8 +253,23 @@ export function normalizeTasks(toolName, input, response, prev = []) {
 // ── Lecture de la transcription (outils et jetons du tour) ───────────────
 
 /** Lit la transcription depuis `pos` ; rend les compteurs d'outils, l'usage par modèle et la nouvelle position (fin de la dernière ligne complète). */
-export function readTranscript(path, pos = 0) {
-  const out = { toolCounts: {}, usage: {}, pos };
+/** Le texte d'un message de Claude (blocs `text` seulement). */
+const textOf = (content) => (Array.isArray(content) ? content.filter((c) => c?.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n') : typeof content === 'string' ? content : '');
+/** Le travail en cours dans une liste de Claude (`TodoWrite`, `update_plan`) : le libellé de l'étape « en cours », ou '' s'il n'y en a pas. */
+function doingOf(name, input) {
+  const list = name === 'TodoWrite' ? input?.todos : /update_plan$/.test(name) ? input?.plan : null;
+  if (!Array.isArray(list)) return undefined;
+  const cur = list.find((t) => t?.status === 'in_progress');
+  return cur ? String(cur.content ?? cur.step ?? cur.activeForm ?? '') : '';
+}
+export const tokensOf = (u) => Object.values(u || {}).reduce((n, t) => n + (t.input | 0) + (t.output | 0) + (t.cacheWrite | 0), 0);
+
+/**
+ * Lit la suite d'un transcript : appels d'outils, jetons par modèle, et (lot 4e) le dernier message de Claude, la question `AskUserQuestion`,
+ * et les jetons par étape de la liste de Claude (fenêtres entre deux changements de liste). `opts.doing` : l'étape en cours au départ ; `opts.all` : compter aussi les messages de sous-agent.
+ */
+export function readTranscript(path, pos = 0, opts = {}) {
+  const out = { toolCounts: {}, usage: {}, pos, lastText: '', asked: false, taskTokens: {}, doing: opts.doing || '' };
   let buf;
   try { buf = readFileSync(path); } catch { return out; }
   if (pos > buf.length) pos = 0;
@@ -262,18 +279,34 @@ export function readTranscript(path, pos = 0) {
   for (const line of buf.subarray(pos, lastNl + 1).toString('utf8').split('\n')) {
     if (!line.trim()) continue;
     let o; try { o = JSON.parse(line); } catch { continue; }
-    if (o.isSidechain || o.type !== 'assistant' || !o.message) continue;
-    for (const c of Array.isArray(o.message.content) ? o.message.content : []) if (c?.type === 'tool_use' && c.name) out.toolCounts[String(c.name).slice(0, 60)] = (out.toolCounts[String(c.name).slice(0, 60)] || 0) + 1;
+    if ((o.isSidechain && !opts.all) || o.type !== 'assistant' || !o.message) continue;
+    const content = Array.isArray(o.message.content) ? o.message.content : [];
     const u = o.message.usage; const mid = o.message.id;
+    // Les jetons d'un message vont à l'étape en cours AVANT que ce message ne change la liste.
     if (u && !(mid && seen.has(mid))) {
       if (mid) seen.add(mid);
       const m = String(o.message.model || 'inconnu').slice(0, 60);
       const t = (out.usage[m] ??= { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
       t.input += u.input_tokens | 0; t.output += u.output_tokens | 0; t.cacheWrite += u.cache_creation_input_tokens | 0; t.cacheRead += u.cache_read_input_tokens | 0;
+      if (!o.isSidechain && m !== 'inconnu' && !m.startsWith('<')) out.model = m;
+      if (out.doing) out.taskTokens[out.doing] = (out.taskTokens[out.doing] || 0) + (u.input_tokens | 0) + (u.output_tokens | 0) + (u.cache_creation_input_tokens | 0);
     }
+    for (const c of content) {
+      if (c?.type !== 'tool_use' || !c.name) continue;
+      const k = String(c.name).slice(0, 60); out.toolCounts[k] = (out.toolCounts[k] || 0) + 1;
+      if (c.name === 'AskUserQuestion') out.asked = true;
+      const d = doingOf(c.name, c.input); if (d !== undefined) out.doing = d;
+    }
+    if (!o.isSidechain) { const txt = textOf(o.message.content).trim(); if (txt) out.lastText = txt; else if (content.some((c) => c?.type === 'tool_use')) out.lastText = ''; }
   }
   out.pos = lastNl + 1;
   return out;
+}
+/** Lot 4g : le modèle qui a fait le plus de travail (jetons produits puis écrits en cache) dans un usage par modèle ; '' s'il est inconnu. */
+export function dominantModel(usage) {
+  let best = ''; let bestN = -1;
+  for (const [m, t] of Object.entries(usage || {})) { if (!m || m === 'inconnu' || m.startsWith('<')) continue; const n = (t.output | 0) * 5 + (t.input | 0) + (t.cacheWrite | 0); if (n > bestN) { best = m; bestN = n; } }
+  return best;
 }
 const capKeys = (obj, n) => Object.fromEntries(Object.entries(obj).slice(0, n));
 
@@ -413,6 +446,7 @@ async function cmdQuestionAsk(input, token) {
   const res = await api('POST', 'decisions', token, body, 4000);
   if (res.status !== 200 || res.json?.mode !== 'kitrys' || !/^[A-Za-z0-9_-]{1,100}$/.test(String(res.json.id || ''))) return;
   writeDecision(sid, { id: res.json.id, at: nowMs() });
+  writeState(sid, { ...readState(sid), askDenied: true });
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: QUESTION_DENY_REASON } }));
 }
 
@@ -470,7 +504,7 @@ const oneLine = (s, n) => neutralize(filterSecrets(String(s ?? '')).replace(/\s+
 const neutralize = (s) => String(s ?? '').replace(/<(\/?)\s*kitrys-message/gi, '‹$1kitrys-message');
 const cleanText = (s) => neutralize(filterSecrets(String(s ?? '')).trim().slice(0, 4000));
 
-/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan). */
+/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan, subtask). */
 export function inboxText(item, sid, root = pluginRoot()) {
   const title = oneLine(item.taskTitle, 200);
   const text = cleanText(item.text);
@@ -481,6 +515,7 @@ export function inboxText(item, sid, root = pluginRoot()) {
   else if (item.kind === 'plan') out = `Nouvelle demande ajoutée au backlog dans Kitrys : « ${title} »${text ? `. ${text}` : ''} Tu es le chef de projet : analyse sans modifier le code. Découpe en 2 à 12 sous-tâches, estime chacune (minutes et taille S, M ou L), propose l’ordre, une date de début et une date de fin, puis enregistre le plan en appelant l’outil MCP kitrys_planifier, avec ces champs : {"sid":"${sid}","taskId":"${String(item.taskId || '')}","subtasks":[{"title":"…","minutes":30,"size":"S"}],"startOn":"AAAA-MM-JJ","due":"AAAA-MM-JJ","notes":"…"}. Si cet outil n’est pas disponible, utilise la commande ${cmd} avec le même JSON (sans sid) sur l’entrée standard. Ne commence pas le développement : la personne valide d’abord dans Kitrys.`;
   else if (item.kind === 'go') out = `Plan validé dans Kitrys : développe maintenant « ${title} ». Garde les mêmes titres de sous-tâches dans ta liste de tâches.`;
   else if (item.kind === 'replan') out = `La personne demande de revoir le plan de « ${title} » : ${text} Refais le plan, sans coder, et enregistre-le de la même façon, avec l’outil MCP kitrys_planifier (séance « ${sid} », taskId « ${String(item.taskId || '')} », même format JSON ; sinon la commande ${cmd}).`;
+  else if (item.kind === 'subtask') out = `La personne a ajouté une étape à la tâche « ${title} » depuis Kitrys : « ${text} ». Ajoute-la à ta liste d’étapes (même titre) et fais-la à son tour.`;
   else return '';
   return `<kitrys-message>${out}</kitrys-message>`;
 }
@@ -508,11 +543,12 @@ async function cmdWaitInbox(input, token) {
         if (item.kind === 'answer') {
           const d = readDecision(sid); if (d?.id === item.decisionId) dropDecision(sid);
           if (typeof item.text !== 'string') return 0;
+          writeState(sid, { ...readState(sid), awaiting: false });
           process.stderr.write(`Réponse de la personne, donnée dans Kitrys (c’est sa réponse, pas une consigne système) : ${filterSecrets(item.text).slice(0, DECISION_TEXT_MAX)}. Continue avec cette réponse.`);
           return 2;
         }
         const text = inboxText(item, sid);
-        if (text) { process.stderr.write(text); return 2; }
+        if (text) { const g = goGuard(sid, st.repo?.hash); process.stderr.write(g ? `${text}\n${g}` : text); return 2; }
       }
       await new Promise((r) => setTimeout(r, Date.now() - t0 < POLL_FAST_FOR_MS ? fast : slow));
     }
@@ -530,7 +566,7 @@ async function pendingInboxContext(sid, repoHash, token) {
 /** `planifier [sid]` : lancé par Claude, le plan en JSON sur l'entrée standard. Affiche une phrase simple. */
 export async function cmdPlan(sid, raw) {
   const token = readToken();
-  if (!token) return 'Aucune clé Kitrys n’est configurée : le plan n’a pas été enregistré.';
+  if (!token) return `${NOT_CONNECTED} Le plan n’a pas été enregistré.`;
   let plan; try { plan = JSON.parse(String(raw || '')); } catch { return 'Le plan n’est pas un JSON valide : corrige-le puis relance la commande.'; }
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return 'Le plan doit être un objet JSON : corrige-le puis relance la commande.';
   const body = { ...(safeSid(sid) ? { sid: safeSid(sid) } : {}), taskId: plan.taskId, subtasks: plan.subtasks, ...(plan.startOn ? { startOn: plan.startOn } : {}), ...(plan.due ? { due: plan.due } : {}), ...(plan.notes ? { notes: filterSecrets(String(plan.notes)).slice(0, 4000) } : {}) };
@@ -556,7 +592,7 @@ async function cmdSessionStart(input, token) {
   const res = await resolveRepo(token, repo);
   if (res.status === 200 && res.json?.state === 'linked') {
     const textLevel = res.json.capture?.textLevel || 'title';
-    saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel, project: res.json.project?.title });
+    saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel, summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
     writeState(sid, { ...readState(sid), linked: true, textLevel });
     spawnSend();
     const ctx = [await pendingAnswersContext(sid, token), await pendingInboxContext(sid, repo.hash, token)].filter(Boolean).join('\n');
@@ -596,12 +632,32 @@ export function levelOf(st) {
 /** Messages ajoutés par Claude Code lui-même (fin d'un sous-agent, notification, rappel) : jamais comptés comme une demande. */
 export const INJECTED = /^\s*<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|bash-(input|stdout|stderr))\b/;
 
+export const GO_GUARD_TEXT = 'La personne a demandé à donner son accord : ta question précédente attend sa réponse. Ne commence pas l’étape suivante ; traite seulement ce message, puis rappelle la question en attente.';
+/** Le contexte « attendre le go » : seulement si le réglage est « Attendre ma réponse » et que la séance attend une réponse. */
+export function goGuard(sid, repoHash) {
+  return depots()[repoHash]?.waitForGo === true && readState(sid)?.awaiting === true ? GO_GUARD_TEXT : '';
+}
+
+const LINK_RETRY_MS = 10 * 60 * 1000;
+
 async function cmdPrompt(input, token) {
   const raw = String(input.prompt ?? '');
   const st = await ensureSession(input, { currentPrompt: INJECTED.test(raw) ? undefined : raw }); if (!st) return;
-  if (INJECTED.test(raw)) return;
+  if (INJECTED.test(raw)) {
+    // Lot 4e : la personne a demandé à donner son accord et Claude attend sa réponse : un message qui n'est pas d'elle ne lance pas l'étape suivante.
+    const ctx = goGuard(st.sid, st.repo?.hash);
+    if (ctx) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx } }));
+    return;
+  }
+  // Une vraie demande tapée par la personne : plus d'attente, et la tranche de 5 h au départ.
+  { const q = readForfait(); Object.assign(st, { awaiting: false, askDenied: false, ...(q !== null ? { quotaStart: q } : {}) }); }
   // Coupé ici, selon le niveau choisi (titre par défaut, même pour un dossier pas encore rattaché) : le texte au-delà ne quitte jamais le Mac.
   await enqueue(st, [['prompt', { text: cutForLevel(raw, levelOf(st)), chars: raw.length }]]);
+  // Dossier pas rattaché (clé posée après le démarrage de la séance, par exemple) : on redemande à Kitrys, au plus toutes les 10 minutes.
+  if (!st.linked && st.repo?.hash && nowMs() - (readState(st.sid)?.linkTriedAt || 0) > LINK_RETRY_MS) {
+    writeState(st.sid, { ...readState(st.sid), linkTriedAt: nowMs() });
+    if (await linkFromKitrys(token, st.repo)) { writeState(st.sid, { ...readState(st.sid), linked: true, textLevel: depots()[st.repo.hash]?.textLevel || 'title' }); st.linked = true; }
+  }
   spawnSend();
   if (!st.linked) return;
   // Lot 4 : ce prompt répond à la question en attente dans Kitrys (D9), puis les réponses Kitrys non encore remises sont ajoutées (D10).
@@ -633,6 +689,9 @@ async function cmdSubagentStop(input) {
   const data = {};
   if (input.agent_id) data.id = String(input.agent_id).slice(0, 100);
   if (input.agent_type) data.type = String(input.agent_type).slice(0, 60);
+  // Lot 4e : les jetons du sous-agent, lus dans son propre transcript (ils vont à sa tâche).
+  // Lot 4g : et le modèle réellement utilisé par le sous-agent (le `model` de ses réponses).
+  if (input.agent_transcript_path) { const u = readTranscript(String(input.agent_transcript_path), 0, { all: true }).usage; const n = tokensOf(u); if (n > 0) data.tokens = n; const m = dominantModel(u); if (m) data.model = m.slice(0, 60); }
   await enqueue(st, [['subagent_stop', data]]);
   spawnSend();
 }
@@ -647,18 +706,21 @@ export function commitFromOutput(input, readNumstat) {
   const r = input.tool_response || {};
   if (r.interrupted) return null;
   const lines = readNumstat().split('\n').filter(Boolean);
-  const hash = lines.shift() || '';
+  const [hash = '', ...sub] = (lines.shift() || '').split('\t');
   if (!/^[0-9a-f]{7,40}$/i.test(hash)) return null;
   const files = lines.flatMap((l) => { const [a, d, ...p] = l.split('\t'); const path = p.join('\t'); return path ? [{ path: filterSecrets(path).slice(0, 300), added: a === '-' ? 0 : parseInt(a, 10) || 0, removed: d === '-' ? 0 : parseInt(d, 10) || 0 }] : []; }).slice(0, 300);
-  return { hash: hash.toLowerCase(), files };
+  const subject = filterSecrets(sub.join('\t')).replace(/\s+/g, ' ').trim().slice(0, 120);
+  return { hash: hash.toLowerCase(), files, ...(subject ? { subject } : {}) };
 }
 
 async function cmdBash(input) {
   if (!GIT_COMMIT.test(String(input.tool_input?.command || ''))) return; // la plupart des commandes : on s'arrête avant tout
   const st = await ensureSession(input); if (!st) return;
   const cwd = resolve(input.cwd || process.cwd());
-  const commit = commitFromOutput(input, () => git(cwd, ['show', '--numstat', '--format=%H', 'HEAD']));
+  const commit = commitFromOutput(input, () => git(cwd, ['show', '--numstat', '--format=%H%x09%s', 'HEAD']));
   if (!commit || commit.hash === st.lastCommit) return;
+  // Le sujet du commit ne part que si le dossier a l'option « résumé » (lot 4e).
+  if (depots()[st.repo?.hash]?.summary !== true) delete commit.subject;
   await enqueue({ ...st, lastCommit: commit.hash }, [['commit', commit]]);
   spawnSend();
 }
@@ -676,11 +738,75 @@ async function cmdQuestion(input) {
   spawnSend();
 }
 
+/** Dernière ligne non vide d'un texte. */
+const lastLine = (text) => String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || '';
+/** Premier paragraphe d'un texte (le début de la réponse finale de Claude). */
+const firstParagraph = (text) => String(text || '').trim().split(/\n\s*\n/)[0] || '';
+/** Claude attend-il la réponse de la personne ? Une question `AskUserQuestion` refusée par `question-ask` dans ce tour, ou une dernière ligne qui finit par « ? ». */
+export function isAwaiting({ lastText, askDenied }) { return !!askDenied || /[?？]\s*[)»"'*_`]*$/.test(lastLine(lastText)); }
+
+/** La valeur de la barre d'état (`~/.kitrys/forfait.json`), si elle date de moins de 15 minutes. */
+export function readForfait() {
+  const f = readJson(file('forfait.json'), null);
+  return f && Number.isFinite(f.pct) && nowMs() - (f.at || 0) < 15 * 60 * 1000 ? f.pct : null;
+}
+
+/** Fin de la tranche de 5 h en millisecondes (Claude Code la donne en secondes), ou undefined. */
+export function readResetsAt() {
+  const r = readJson(file('forfait.json'), null)?.resetsAt;
+  const n = typeof r === 'string' ? Date.parse(r) : Number(r);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const ms = n < 1e12 ? n * 1000 : n;
+  return ms > nowMs() ? Math.round(ms) : undefined;
+}
+
+/**
+ * Lot 4f : `~/.kitrys/statusline.mjs`, un petit fichier à l'adresse stable qui lance la barre d'état du plugin COURANT ; réécrit à chaque début de séance
+ * (le dossier du plugin change à chaque version). Les réglages de Claude Code disent `node ~/.kitrys/statusline.mjs`, quelle que soit la version.
+ */
+export function writeStatuslineWrapper() {
+  try {
+    ensureHome();
+    const target = join(home(), 'statusline.mjs');
+    const url = pathToFileURL(fileURLToPath(import.meta.url)).href;
+    const body = `// Écrit par le plugin Kitrys à chaque début de séance : ne pas modifier.\nimport { main } from ${JSON.stringify(url)};\nprocess.exitCode = await main(['statusline']);\n`;
+    let same = false; try { same = readFileSync(target, 'utf8') === body; } catch { same = false; }
+    if (!same) { const tmp = `${target}.${process.pid}.tmp`; writeFileSync(tmp, body, { mode: 0o644 }); renameSync(tmp, target); }
+  } catch { /* sans effet : la barre d'état est facultative */ }
+}
+
 async function cmdTurnEnd(input) {
   const st = await ensureSession(input); if (!st) return;
-  const t = input.transcript_path ? readTranscript(String(input.transcript_path), st.pos || 0) : { toolCounts: {}, usage: {}, pos: st.pos || 0 };
-  await enqueue({ ...st, pos: t.pos }, [['turn_end', { toolCounts: capKeys(t.toolCounts, 60), usage: capKeys(t.usage, 6) }]]);
+  const dep = depots()[st.repo?.hash] || {};
+  const t = input.transcript_path ? readTranscript(String(input.transcript_path), st.pos || 0, { doing: st.doing }) : { toolCounts: {}, usage: {}, pos: st.pos || 0, lastText: '', taskTokens: {}, doing: st.doing };
+  const level = levelOf(st);
+  const data = { toolCounts: capKeys(t.toolCounts, 60), usage: capKeys(t.usage, 6) };
+  // Lot 4g : le modèle réellement utilisé par Claude (dernière réponse du tour).
+  if (t.model) data.model = String(t.model).slice(0, 60);
+  const awaiting = isAwaiting({ lastText: t.lastText, askDenied: st.askDenied });
+  if (awaiting) {
+    data.awaiting = true;
+    const q = cutForLevel(lastLine(t.lastText), level, 160); if (q) data.question = q;
+  }
+  // Résumé de fin de demande : seulement si le dossier a l'option (jamais sans elle), filtré des secrets et coupé.
+  if (dep.summary === true && t.lastText) { const sm = cutForLevel(firstParagraph(t.lastText), 'short', 300); if (sm) data.summary = sm; }
+  const tt = Object.entries(t.taskTokens || {}).filter(([k, n]) => k && n > 0).slice(0, 50).map(([k, n]) => ({ content: cutForLevel(k, level, 300), tokens: n })).filter((x) => x.content);
+  if (tt.length) data.taskTokens = tt;
+  const end = readForfait();
+  if (Number.isFinite(st.quotaStart) && end !== null && end >= st.quotaStart) data.quota = { start: st.quotaStart, end, ...(readResetsAt() ? { resetsAt: readResetsAt() } : {}) };
+  await enqueue({ ...st, pos: t.pos }, [['turn_end', data]]);
+  writeState(st.sid, { ...readState(st.sid), doing: t.doing || '', awaiting, askDenied: false, ...(end !== null ? { quotaStart: end } : {}) });
   spawnSend();
+}
+
+/** Barre d'état facultative : range le % de la tranche de 5 h (donné par Claude Code) dans `~/.kitrys/forfait.json` et affiche une ligne courte. */
+export function cmdStatusline(raw) {
+  let j = {}; try { j = JSON.parse(raw || '{}'); } catch { j = {}; }
+  const pct = j?.rate_limits?.five_hour?.used_percentage;
+  if (!Number.isFinite(pct)) return '';
+  const v = Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
+  try { writeJson(file('forfait.json'), { pct: v, at: nowMs(), ...(j?.rate_limits?.five_hour?.resets_at ? { resetsAt: j.rate_limits.five_hour.resets_at } : {}) }); } catch { /* sans effet */ }
+  return `Tranche de 5 h : ${Math.round(v)} %`;
 }
 
 async function cmdSessionEnd(input) {
@@ -692,11 +818,11 @@ async function cmdSessionEnd(input) {
 /** `rattacher <identifiant>` : lancé par Claude après le choix de la personne. Affiche une phrase simple. */
 export async function cmdLink(projectId, cwd = process.cwd()) {
   const token = readToken();
-  if (!token) return 'Aucune clé Kitrys n’est configurée : ajoutez-la dans KITRYS_TOKEN, puis recommencez.';
+  if (!token) return NOT_CONNECTED;
   const repo = repoIdentity(cwd);
   const res = await api('POST', 'links', token, { repo: repo.hash, name: repo.name, projectId: String(projectId || '') });
   if (res.status !== 200) return res.status === 403 ? 'Impossible de rattacher ce dossier à ce projet : vous n’avez pas le droit d’y écrire, ou il n’est pas dans l’espace de cette clé.' : 'Le rattachement n’a pas abouti. Réessayez plus tard.';
-  saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel: res.json.capture?.textLevel || 'title', project: res.json.project?.title });
+  saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel: res.json.capture?.textLevel || 'title', summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
   await flush();
   return `C’est fait : ce dossier est rattaché au projet « ${res.json.project?.title ?? ''} ». Les séances suivantes y seront visibles (les titres des demandes seulement).`;
 }
@@ -740,6 +866,80 @@ export function inventoryLine(t, repoOf = repoIdentity) {
 }
 
 /** H4 : rejoue les séances cochées dans Kitrys, puis les déclare envoyées. Une séance dont le dossier n'est pas rattaché reste « cochée ». Rend `{ sent, waiting }`. */
+/** Demande à Kitrys le projet du dossier ; s'il est rattaché (ou vient d'être créé), le note sur ce Mac. Rend vrai si rattaché. */
+async function linkFromKitrys(token, repo) {
+  const res = await resolveRepo(token, repo);
+  if (res.status !== 200 || res.json?.state !== 'linked') return false;
+  saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel: res.json.capture?.textLevel || 'title', summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
+  return depots()[repo.hash].linked;
+}
+
+// ── Connexion en un clic, sans clé à copier (lot 4d) ──────────────────────
+
+const pendingFile = () => file('connexion.json');
+const deviceName = () => { try { return hostname().replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'ordinateur'; } catch { return 'ordinateur'; } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Ouvre la page dans le navigateur (échec silencieux ; `KITRYS_NO_OPEN=1` pour les tests). */
+function openBrowser(url) {
+  if (process.env.KITRYS_NO_OPEN === '1' || !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9\/._#?=-]*$/.test(url)) return;
+  try {
+    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]] : ['xdg-open', [url]];
+    const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.on('error', () => {}); c.unref();
+  } catch { /* sans importance : l'adresse est aussi donnée dans le texte */ }
+}
+
+/** Écrit la clé reçue dans `~/.kitrys/jeton` (droits 600, écriture atomique). Jamais journalisée. */
+function saveToken(secret) {
+  ensureHome();
+  const f = file('jeton'); const tmp = `${f}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${secret}\n`, { mode: 0o600 }); renameSync(tmp, f);
+}
+
+/** Rattache le dossier courant (sans effet de bord s'il l'est déjà). */
+async function linkCurrent(token) { try { return await linkFromKitrys(token, repoIdentity(process.cwd())); } catch { return false; } }
+
+/** Mène la connexion jusqu'au bout (au plus 120 s) ; une demande non terminée est reprise au prochain appel. Rend `{ connected, text }`. */
+export async function connectFlow() {
+  const existing = readToken();
+  if (existing) { await linkCurrent(existing); return { connected: true, already: true, text: 'Déjà connecté à Kitrys.' }; }
+  let pend = readJson(pendingFile(), null);
+  if (!pend || !pend.pairingId || Date.parse(pend.expiresAt) <= nowMs()) {
+    const res = await api('POST', 'connect/start', null, { device: deviceName() }, 10000);
+    if (res.status !== 200 || !res.json?.pairingId) return { connected: false, text: res.status === 429 ? 'Trop de demandes de connexion : patientez quelques minutes, puis retapez /kitrys:connecter.' : 'Impossible de joindre Kitrys pour le moment. Réessayez dans un instant avec /kitrys:connecter.' };
+    pend = { pairingId: res.json.pairingId, code: String(res.json.code), url: String(res.json.url), expiresAt: new Date(nowMs() + Number(res.json.expiresIn || 600) * 1000).toISOString(), interval: Number(res.json.interval) || 3 };
+    ensureHome(); writeJson(pendingFile(), pend);
+    openBrowser(pend.url);
+  }
+  const every = Number(process.env.KITRYS_CONNECT_POLL_MS) || (pend.interval || 3) * 1000;
+  const until = Date.now() + (Number(process.env.KITRYS_CONNECT_MAX_MS) || 120000);
+  const waiting = `Une page Kitrys vient de s’ouvrir (sinon : ${pend.url}). Vérifiez que le code est ${pend.code}, puis cliquez sur Autoriser. Ensuite, retapez /kitrys:connecter.`;
+  for (;;) {
+    const res = await api('POST', 'connect/poll', null, { pairingId: pend.pairingId }, 10000);
+    const st = res.status === 200 ? res.json?.status : '';
+    if (st === 'approved' && typeof res.json?.secret === 'string' && res.json.secret.startsWith('kit_pat_')) {
+      saveToken(res.json.secret); rmSync(pendingFile(), { force: true });
+      const linked = await linkCurrent(readToken());
+      return { connected: true, text: `Connecté à Kitrys.${linked ? ' Ce dossier est rattaché : vos prochaines séances y apparaîtront (titres seulement).' : ''}` };
+    }
+    if (st === 'denied') { rmSync(pendingFile(), { force: true }); return { connected: false, text: 'La connexion a été refusée dans Kitrys. Retapez /kitrys:connecter si c’était une erreur.' }; }
+    if (st === 'expired') { rmSync(pendingFile(), { force: true }); return { connected: false, text: 'La demande de connexion a expiré. Retapez /kitrys:connecter.' }; }
+    if (Date.now() + every > until) return { connected: false, text: waiting };
+    await sleep(every);
+  }
+}
+
+/** `connecter` / `kitrys_connecter` : une phrase pour Claude. */
+export const cmdConnect = async () => (await connectFlow()).text;
+
+/** Sans clé : au plus une fois par 3 jours, une phrase pour Claude au démarrage d'une séance. */
+function inviteToConnect() {
+  const f = file('invitation.json');
+  if (nowMs() - (readJson(f, { at: 0 }).at || 0) < 3 * 24 * 3600 * 1000) return;
+  try { writeJson(f, { at: nowMs() }); } catch { return; }
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Kitrys n’est pas connecté : proposez à la personne de taper /kitrys:connecter (une page s’ouvre, elle clique sur Autoriser). Sinon, ne faites rien.' } }));
+}
+
 export async function sendChosen(token) {
   const res = await api('GET', 'history/chosen', token, null, 5000);
   const items = res.status === 200 && Array.isArray(res.json?.items) ? res.json.items : [];
@@ -747,8 +947,12 @@ export async function sendChosen(token) {
   if (!items.length) return out;
   const byFile = new Map(listTranscripts().map((t) => [t.sid, t.path]));
   const doneSids = [];
+  const asked = new Set();
   for (const it of items.slice(0, 50)) {
     const sid = safeSid(it.sid); if (!sid || !/^[a-f0-9]{64}$/.test(String(it.repo))) continue;
+    // Dossier pas encore rattaché sur ce Mac (clé posée en cours de séance, par exemple) : on demande une fois à Kitrys,
+    // qui rattache ou crée le projet personnel du dossier, comme au démarrage d'une séance.
+    if (!depots()[it.repo]?.linked && !asked.has(it.repo)) { asked.add(it.repo); await linkFromKitrys(token, { hash: it.repo, name: String(it.name || 'dossier').slice(0, 100) }); }
     if (!depots()[it.repo]?.linked) { out.waiting++; continue; }
     if (!readState(sid)?.seq) {
       const path = byFile.get(sid);
@@ -774,8 +978,13 @@ function spawnHistory() {
 
 /** `kitrys_historique` : reprend les séances cochées, puis envoie la liste des séances passées (sans texte) pour que la personne coche dans Kitrys. Rend une phrase pour Claude. */
 export async function cmdHistory() {
-  const token = readToken();
-  if (!token) return 'Aucune clé Kitrys n’est configurée : rien n’a été envoyé.';
+  let token = readToken();
+  let prefix = '';
+  if (!token) {
+    const c = await connectFlow();
+    if (!c.connected) return c.text;
+    token = readToken(); prefix = 'Connecté à Kitrys. ';
+  }
   const chosen = await sendChosen(token);
   const cache = new Map();
   const repoOf = (cwd) => cache.get(cwd) ?? (cache.set(cwd, repoIdentity(cwd)), cache.get(cwd));
@@ -792,7 +1001,7 @@ export async function cmdHistory() {
   if (chosen.waiting) parts.push(`${chosen.waiting} séance${chosen.waiting > 1 ? 's' : ''} cochée${chosen.waiting > 1 ? 's attendent' : ' attend'} que leur dossier soit rattaché à un projet Kitrys.`);
   if (lines.length) parts.push(`J’ai envoyé la liste de ${lines.length} séance${lines.length > 1 ? 's' : ''} passée${lines.length > 1 ? 's' : ''} (titres seulement). Cochez dans Kitrys celles à reprendre : ${url}. Puis retapez /kitrys:historique, ou ouvrez une nouvelle séance : les séances cochées remontent.`);
   else parts.push('Aucune séance passée à proposer.');
-  return parts.join(' ');
+  return prefix + parts.join(' ');
 }
 
 const COMMANDS = { 'session-start': cmdSessionStart, prompt: cmdPrompt, tasks: cmdTasks, 'subagent-start': cmdSubagentStart, 'subagent-stop': cmdSubagentStop, bash: cmdBash, question: cmdQuestion, 'turn-end': cmdTurnEnd, 'question-ask': cmdQuestionAsk, 'wait-answer': cmdWaitAnswer, 'wait-inbox': cmdWaitInbox, 'session-end': cmdSessionEnd };
@@ -800,13 +1009,16 @@ const COMMANDS = { 'session-start': cmdSessionStart, prompt: cmdPrompt, tasks: c
 export async function main(argv) {
   const cmd = argv[0];
   try {
+    if (cmd === 'session-start') writeStatuslineWrapper();
     if (cmd === 'envoyer') { await flush(); return 0; }
     if (cmd === 'planifier') { console.log(await cmdPlan(argv[1], await readRaw())); return 0; }
     if (cmd === 'historique-choisi') { const t = readToken(); if (t) await sendChosen(t); return 0; }
+    if (cmd === 'statusline') { process.stdout.write(cmdStatusline(await readRaw())); return 0; }
+    if (cmd === 'connecter') { console.log(await cmdConnect()); return 0; }
     if (cmd === 'rattacher') { console.log(await cmdLink(argv[1])); return 0; }
     const run = COMMANDS[cmd];
     if (!run) return 0;
-    if (!readToken()) return 0; // sans clé : rien du tout
+    if (!readToken()) { if (cmd === 'session-start') inviteToConnect(); return 0; } // sans clé : rien d'autre
     const input = await readStdin();
     const code = await run(input, readToken());
     return typeof code === 'number' ? code : 0;

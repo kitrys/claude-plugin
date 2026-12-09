@@ -6,17 +6,18 @@ une tâche du backlog depuis Kitrys.
 
 ## Installer
 
-1. Sur kitrys.com, ouvrez **Projets Claude** et cliquez sur **Créer ma clé** ; copiez-la.
-2. Ajoutez ce dépôt comme catalogue de plugins :
+1. Ajoutez ce dépôt comme catalogue de plugins :
    - app Claude (page Plugins → bouton *Add* → *Add marketplace*) : `kitrys/claude-plugin`
    - ou dans Claude Code : `/plugin marketplace add kitrys/claude-plugin`
-3. Installez le plugin **kitrys** (`/plugin install kitrys@kitrys`) et collez votre clé quand elle est demandée.
-4. Relancez Claude Code, ouvrez votre dossier, puis rattachez-le à un projet dans Kitrys.
+2. Installez le plugin **kitrys** (`/plugin install kitrys@kitrys`).
+3. Dans Claude Code, depuis votre dossier, tapez **`/kitrys:connecter`** : une page Kitrys s'ouvre, vérifiez le code et cliquez
+   sur **Autoriser**. C'est tout : aucune clé à copier, et le dossier se rattache seul à son projet.
 
-Rien n'est envoyé tant qu'un dossier n'est pas rattaché. Les textes passent par un filtre de secrets avant l'envoi, et vous choisissez
-le niveau de texte gardé (titre seulement par défaut).
+Les textes passent par un filtre de secrets avant l'envoi, et vous choisissez le niveau de texte gardé (titre seulement par défaut).
+Facultatif : pour voir la part de votre tranche de 5 h utilisée par chaque tâche, mettez dans les réglages de Claude Code
+`"statusLine": { "type": "command", "command": "node ~/.kitrys/statusline.mjs" }`.
 
 ## English
 
 Track your Claude Code sessions in **Claude Projects** on kitrys.com. Add this repository as a plugin marketplace
-(`/plugin marketplace add kitrys/claude-plugin`), install `kitrys@kitrys`, and paste the key created in Kitrys.
+(`/plugin marketplace add kitrys/claude-plugin`), install `kitrys@kitrys`, then type `/kitrys:connecter` in Claude Code and click Authorize on the Kitrys page that opens. No key to copy.
