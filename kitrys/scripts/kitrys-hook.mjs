@@ -180,7 +180,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.9.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.10.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -504,7 +504,7 @@ const oneLine = (s, n) => neutralize(filterSecrets(String(s ?? '')).replace(/\s+
 const neutralize = (s) => String(s ?? '').replace(/<(\/?)\s*kitrys-message/gi, '‹$1kitrys-message');
 const cleanText = (s) => neutralize(filterSecrets(String(s ?? '')).trim().slice(0, 4000));
 
-/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan, subtask). */
+/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan, subtask, carte). */
 export function inboxText(item, sid, root = pluginRoot()) {
   const title = oneLine(item.taskTitle, 200);
   const text = cleanText(item.text);
@@ -516,6 +516,7 @@ export function inboxText(item, sid, root = pluginRoot()) {
   else if (item.kind === 'go') out = `Plan validé dans Kitrys : développe maintenant « ${title} ». Garde les mêmes titres de sous-tâches dans ta liste de tâches.`;
   else if (item.kind === 'replan') out = `La personne demande de revoir le plan de « ${title} » : ${text} Refais le plan, sans coder, et enregistre-le de la même façon, avec l’outil MCP kitrys_planifier (séance « ${sid} », taskId « ${String(item.taskId || '')} », même format JSON ; sinon la commande ${cmd}).`;
   else if (item.kind === 'subtask') out = `La personne a ajouté une étape à la tâche « ${title} » depuis Kitrys : « ${text} ». Ajoute-la à ta liste d’étapes (même titre) et fais-la à son tour.`;
+  else if (item.kind === 'carte') out = text; // lot 5 : le message de rangement est déjà écrit par Kitrys, rendu tel quel
   else return '';
   return `<kitrys-message>${out}</kitrys-message>`;
 }
@@ -574,6 +575,43 @@ export async function cmdPlan(sid, raw) {
   const res = await api('POST', 'plan', token, body, 15000);
   if (res.status === 200) return 'Plan enregistré dans Kitrys. La personne va le valider.';
   return `Le plan n’a pas été enregistré (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 200)}`;
+}
+
+/**
+ * Lot 5 : `kitrys_carte`. Lit ou réécrit la carte du projet du dossier courant (modules, sous-modules, tâches avec leurs identifiants).
+ * Rend `{ text, error }` : une phrase ou la carte, lisible par Claude ; `error` vrai si rien n'a été lu ou écrit.
+ */
+export async function cmdMap(args) {
+  const token = readToken();
+  if (!token) return { text: `${NOT_CONNECTED} La carte n’a pas été lue.`, error: true };
+  const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  if (a.action !== 'lire' && a.action !== 'ecrire') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire.', error: true };
+  if (a.action === 'lire') {
+    const res = await api('GET', `map?repo=${repo.hash}`, token, null, 15000);
+    if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 200)}`, error: true };
+    const j = res.json || {};
+    const out = [String(j.text || '')];
+    out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
+    if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
+    if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
+    if (j.state === 'proposed') out.push('Un rangement proposé attend la validation de la personne dans Kitrys.');
+    for (const i of Array.isArray(j.instructions) ? j.instructions : []) out.push(`Instruction de la personne (instructionId ${i.id}${i.on && i.on !== 'project' ? `, sur ${i.on.nodeId ? `le module ${i.on.nodeId}` : `la tâche ${i.on.taskId}`}` : ', sur le projet'}) : « ${filterSecrets(String(i.text)).replace(/\s+/g, ' ').slice(0, 500)} »`);
+    return { text: out.join('\n'), error: false };
+  }
+  const body = { repo: repo.hash };
+  if (typeof a.texte === 'string') body.text = filterSecrets(a.texte).slice(0, 20000);
+  if (typeof a.nom === 'string' && a.nom.trim()) body.name = filterSecrets(a.nom).slice(0, 100);
+  if (typeof a.instructionId === 'string' && a.instructionId) body.instructionId = a.instructionId;
+  if (Array.isArray(a.taches)) body.taches = a.taches.slice(0, 20).map((t) => (t && typeof t === 'object' ? { ...t, ...(typeof t.titre === 'string' ? { titre: filterSecrets(t.titre).slice(0, 200) } : {}), ...(typeof t.description === 'string' ? { description: filterSecrets(t.description).slice(0, 4000) } : {}) } : t));
+  const res = await api('POST', 'map', token, body, 30000);
+  if (res.status !== 200) return { text: `La carte n’a pas été écrite (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 1500)}`, error: true };
+  const j = res.json || {};
+  const out = [j.state === 'proposed' ? 'Rangement enregistré comme proposition : la personne le valide dans Kitrys avant qu’il s’applique. Ne le réécrivez pas en attendant.' : 'Carte à jour dans Kitrys.'];
+  if (Array.isArray(j.created) && j.created.length) out.push(`Tâches créées : ${j.created.map((c) => `« ${c.title} » [t:${c.id}]`).join(', ')}.`);
+  for (const w of Array.isArray(j.warnings) ? j.warnings : []) out.push(`Attention : ${String(w).slice(0, 300)}`);
+  out.push('', String(j.text || ''));
+  return { text: out.join('\n'), error: false };
 }
 
 async function cmdSessionStart(input, token) {

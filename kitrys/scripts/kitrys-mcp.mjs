@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Kitrys : petit serveur MCP (stdio, JSON-RPC 2.0 ligne par ligne, aucune dépendance) livré par le plugin.
-// Il expose `kitrys_planifier` (lot 4b), `kitrys_historique` (lot 4c) et `kitrys_connecter` (lot 4d), le premier enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
+// Il expose `kitrys_planifier` (lot 4b), `kitrys_historique` (lot 4c), `kitrys_connecter` (lot 4d) et `kitrys_carte` (lot 5), le premier enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
 // Un outil MCP passe là où une commande Bash écrite en heredoc est refusée par le classificateur du mode automatique de Claude Code.
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { cmdConnect, cmdHistory, cmdPlan } from './kitrys-hook.mjs';
+import { cmdConnect, cmdHistory, cmdMap, cmdPlan } from './kitrys-hook.mjs';
 
 export const TOOL = {
   name: 'kitrys_planifier',
@@ -36,6 +36,22 @@ export const CONNECT_TOOL = {
   inputSchema: { type: 'object', properties: {} },
 };
 
+export const MAP_TOOL = {
+  name: 'kitrys_carte',
+  description: 'Lit ou réécrit la carte du projet Kitrys du dossier courant (modules, sous-modules, tâches avec leurs identifiants). À appeler quand un message de Kitrys demande de ranger le projet, ou quand la personne le demande. Ne modifie pas le code.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['lire', 'ecrire'], description: '« lire » rend la carte en texte ; « ecrire » la réécrit.' },
+      texte: { type: 'string', description: 'La carte entière, 2 espaces par niveau, première ligne = nom du projet. « [n:id] » : module existant ; « - … [t:id] » : tâche existante ; une ligne sans [n:…] crée un module. Un module absent du texte n’est jamais supprimé.' },
+      nom: { type: 'string', description: 'Un nom clair pour le projet (ignoré si la personne l’a déjà nommé).' },
+      instructionId: { type: 'string', description: 'Identifiant de l’instruction de la personne à laquelle vous répondez (donné par « lire » ou par le message de Kitrys).' },
+      taches: { type: 'array', maxItems: 20, description: 'Tâches à créer (le texte ne crée jamais de tâche).', items: { type: 'object', properties: { titre: { type: 'string' }, 'nœud': { type: 'string', description: '« n:identifiant » du module, ou le chemin « Module > Sous-module ».' }, description: { type: 'string' } }, required: ['titre', 'nœud'] } },
+    },
+    required: ['action'],
+  },
+};
+
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
@@ -46,9 +62,9 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.9.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.10.0' } });
     case 'ping': return ok(id, {});
-    case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL] });
+    case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
     case 'tools/call': {
       if (params?.name === HISTORY_TOOL.name) {
         const text = await cmdHistory();
@@ -57,6 +73,10 @@ export async function handle(msg) {
       if (params?.name === CONNECT_TOOL.name) {
         const text = await cmdConnect();
         return ok(id, { content: [{ type: 'text', text }], isError: !/^(Connecté|Déjà connecté)/.test(text) });
+      }
+      if (params?.name === MAP_TOOL.name) {
+        const r = await cmdMap(params.arguments);
+        return ok(id, { content: [{ type: 'text', text: r.text }], isError: r.error });
       }
       if (params?.name !== TOOL.name) return fail(id, -32602, `Outil inconnu : ${String(params?.name).slice(0, 60)}`);
       const { sid, ...plan } = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
