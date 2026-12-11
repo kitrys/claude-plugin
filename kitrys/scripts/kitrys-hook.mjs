@@ -180,7 +180,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.10.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.11.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -600,7 +600,7 @@ export async function cmdMap(args) {
     return { text: out.join('\n'), error: false };
   }
   const body = { repo: repo.hash };
-  if (typeof a.texte === 'string') body.text = filterSecrets(a.texte).slice(0, 20000);
+  if (typeof a.texte === 'string') body.text = filterSecrets(a.texte).slice(0, 40000);
   if (typeof a.nom === 'string' && a.nom.trim()) body.name = filterSecrets(a.nom).slice(0, 100);
   if (typeof a.instructionId === 'string' && a.instructionId) body.instructionId = a.instructionId;
   if (Array.isArray(a.taches)) body.taches = a.taches.slice(0, 20).map((t) => (t && typeof t === 'object' ? { ...t, ...(typeof t.titre === 'string' ? { titre: filterSecrets(t.titre).slice(0, 200) } : {}), ...(typeof t.description === 'string' ? { description: filterSecrets(t.description).slice(0, 4000) } : {}) } : t));
@@ -668,7 +668,7 @@ export function levelOf(st) {
 }
 
 /** Messages ajoutés par Claude Code lui-même (fin d'un sous-agent, notification, rappel) : jamais comptés comme une demande. */
-export const INJECTED = /^\s*<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|bash-(input|stdout|stderr))\b/;
+export const INJECTED = /^\s*<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|cross-session-message|bash-(input|stdout|stderr))\b/;
 
 export const GO_GUARD_TEXT = 'La personne a demandé à donner son accord : ta question précédente attend sa réponse. Ne commence pas l’étape suivante ; traite seulement ce message, puis rappelle la question en attente.';
 /** Le contexte « attendre le go » : seulement si le réglage est « Attendre ma réponse » et que la séance attend une réponse. */

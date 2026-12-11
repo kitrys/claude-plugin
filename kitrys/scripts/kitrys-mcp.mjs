@@ -62,7 +62,7 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.10.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.11.0' } });
     case 'ping': return ok(id, {});
     case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
     case 'tools/call': {
