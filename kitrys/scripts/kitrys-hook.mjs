@@ -191,7 +191,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.12.2' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.13.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -599,13 +599,21 @@ export async function cmdMap(args) {
   if (!token) return { text: `${NOT_CONNECTED} La carte n’a pas été lue.`, error: true };
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
-  if (a.action !== 'lire' && a.action !== 'ecrire') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire.', error: true };
+  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint.', error: true };
+  if (a.action === 'sprint') {
+    // Lot 6a : Claude PROPOSE ; la personne démarre le sprint dans Kitrys.
+    const body = { repo: repo.hash, titre: filterSecrets(String(a.titre ?? '')).slice(0, 80), objectif: filterSecrets(String(a.objectif ?? '')).slice(0, 300), debut: String(a.debut ?? ''), fin: String(a.fin ?? ''), stories: Array.isArray(a.stories) ? a.stories.slice(0, 30).map((x) => String(x).slice(0, 70)) : [] };
+    const res = await api('POST', 'map/sprint', token, body, 20000);
+    if (res.status !== 200) return { text: `Le sprint n’a pas été proposé (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 500)}`, error: true };
+    return { text: String(res.json?.text || 'Sprint proposé : la personne le valide dans Kitrys.'), error: false };
+  }
   if (a.action === 'lire') {
     const res = await api('GET', `map?repo=${repo.hash}${a.complet === true ? '&complet=1' : ''}`, token, null, 15000);
     if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 200)}`, error: true };
     const j = res.json || {};
     const out = [String(j.text || '')];
     if (j.view === 'short') out.push('', 'Vue COURTE : les lignes « · » sont des repères (ni modules ni tâches) et ne se recopient pas. Seules les tâches « À ranger » arrivées depuis le dernier rangement sont listées. Écrivez seulement ce qui bouge : un texte partiel est accepté, ce que vous n’écrivez pas n’est ni supprimé ni déplacé. Pour tout voir : action « lire » avec complet: true.');
+    out.push('', 'Stories : « Titre [n:id] {N pts} » puis « > En tant que… » et « ✓ critère » ; tâches : « - titre [t:id] @design|@code|@test|@chef » (sans @, le responsable ne change pas). Points de Fibonacci : 1, 2, 3, 5, 8, 13.');
     out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
     if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
     if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
@@ -625,7 +633,8 @@ export async function cmdMap(args) {
   // Le serveur rend maintenant un résumé court (ce qui a bougé, avertissements, reste « À ranger ») : on l'affiche tel quel.
   // Ancien serveur (carte entière dans `text`) : même affichage qu'avant.
   const legacy = j.state === 'proposed' ? 'Rangement enregistré comme proposition : la personne le valide dans Kitrys avant qu’il s’applique. Ne le réécrivez pas en attendant.' : 'Carte à jour dans Kitrys.';
-  const text = String(j.text || '');
+  // Une seule ligne « Carte à jour » : on retire une répétition éventuelle (ancien serveur + nouveau résumé).
+  const text = String(j.text || '').replace(/^(Carte à jour[^\n]*\n)(?:Carte à jour[^\n]*\n)+/, '$1');
   if (/^(Carte à jour\.|Rangement enregistré comme proposition)/.test(text)) return { text: `${text}\nPour revoir la carte : action « lire » (complet: true pour la carte entière).`, error: false };
   const out = [legacy];
   if (Array.isArray(j.created) && j.created.length) out.push(`Tâches créées : ${j.created.map((c) => `« ${c.title} » [t:${c.id}]`).join(', ')}.`);

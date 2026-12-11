@@ -1,6 +1,6 @@
 {
   "name": "kitrys",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Travailler dans un projet Kitrys (lire le projet, créer et relier des tâches, remonter son travail), déposer des CV dans le vivier, et suivre ses séances Claude Code (demandes, tâches, sous-agents, commits) dans les projets rattachés.",
   "author": {
     "name": "Kitrys"
