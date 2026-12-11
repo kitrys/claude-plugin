@@ -38,14 +38,16 @@ export const CONNECT_TOOL = {
 
 export const MAP_TOOL = {
   name: 'kitrys_carte',
-  description: 'Lit ou réécrit la carte du projet Kitrys du dossier courant (modules, sous-modules, tâches avec leurs identifiants). À appeler quand un message de Kitrys demande de ranger le projet, ou quand la personne le demande. Ne modifie pas le code.',
+  description: 'Lit (vue courte par défaut) ou écrit la carte du projet Kitrys du dossier courant (modules, sous-modules, tâches avec leurs identifiants). Écrivez seulement ce qui bouge. À appeler quand un message de Kitrys demande de ranger le projet, ou quand la personne le demande. Ne modifie pas le code.',
   inputSchema: {
     type: 'object',
     properties: {
       action: { type: 'string', enum: ['lire', 'ecrire'], description: '« lire » rend la carte en texte ; « ecrire » la réécrit.' },
-      texte: { type: 'string', description: 'La carte entière, 2 espaces par niveau, première ligne = nom du projet. « [n:id] » : module existant ; « - … [t:id] » : tâche existante ; une ligne sans [n:…] crée un module. Un module absent du texte n’est jamais supprimé.' },
+      complet: { type: 'boolean', description: 'Avec « lire » : true pour la carte entière. Par défaut une vue courte (modules avec leur nombre de tâches, et seulement les tâches « À ranger » arrivées depuis le dernier rangement).' },
+      texte: { type: 'string', description: 'La carte, ou seulement les modules et tâches qui bougent (écriture partielle acceptée : ce qui manque n’est ni supprimé ni déplacé), 2 espaces par niveau, première ligne = nom du projet. « [n:id] » : module existant ; « - … [t:id] » : tâche existante ; une ligne sans [n:…] crée un module. Un module absent du texte n’est jamais supprimé.' },
       nom: { type: 'string', description: 'Un nom clair pour le projet (ignoré si la personne l’a déjà nommé).' },
       instructionId: { type: 'string', description: 'Identifiant de l’instruction de la personne à laquelle vous répondez (donné par « lire » ou par le message de Kitrys).' },
+      groupes: { type: 'array', maxItems: 10, description: 'Regrouper les étapes en vrac d’une tâche (listées « · étape [s:id] » dans la carte quand elles dépassent 8) : chaque groupe devient une tâche nommée, rangée au même module, qui reçoit ces étapes. Rien n’est supprimé.', items: { type: 'object', properties: { tache: { type: 'string', description: '« t:identifiant » de la tâche qui porte les étapes.' }, titre: { type: 'string' }, etapes: { type: 'array', maxItems: 40, items: { type: 'string', description: '« s:identifiant » d’une étape.' } } }, required: ['tache', 'titre', 'etapes'] } },
       taches: { type: 'array', maxItems: 20, description: 'Tâches à créer (le texte ne crée jamais de tâche).', items: { type: 'object', properties: { titre: { type: 'string' }, 'nœud': { type: 'string', description: '« n:identifiant » du module, ou le chemin « Module > Sous-module ».' }, description: { type: 'string' } }, required: ['titre', 'nœud'] } },
     },
     required: ['action'],
@@ -62,7 +64,7 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.11.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.12.0' } });
     case 'ping': return ok(id, {});
     case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
     case 'tools/call': {

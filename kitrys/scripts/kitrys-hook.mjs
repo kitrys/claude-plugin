@@ -180,7 +180,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.11.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.12.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -504,7 +504,7 @@ const oneLine = (s, n) => neutralize(filterSecrets(String(s ?? '')).replace(/\s+
 const neutralize = (s) => String(s ?? '').replace(/<(\/?)\s*kitrys-message/gi, '‹$1kitrys-message');
 const cleanText = (s) => neutralize(filterSecrets(String(s ?? '')).trim().slice(0, 4000));
 
-/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan, subtask, carte). */
+/** Le texte rendu à Claude pour un message de Kitrys (`kind` : instruction, precision, plan, go, replan, subtask, carte, continue, stop). */
 export function inboxText(item, sid, root = pluginRoot()) {
   const title = oneLine(item.taskTitle, 200);
   const text = cleanText(item.text);
@@ -516,6 +516,8 @@ export function inboxText(item, sid, root = pluginRoot()) {
   else if (item.kind === 'go') out = `Plan validé dans Kitrys : développe maintenant « ${title} ». Garde les mêmes titres de sous-tâches dans ta liste de tâches.`;
   else if (item.kind === 'replan') out = `La personne demande de revoir le plan de « ${title} » : ${text} Refais le plan, sans coder, et enregistre-le de la même façon, avec l’outil MCP kitrys_planifier (séance « ${sid} », taskId « ${String(item.taskId || '')} », même format JSON ; sinon la commande ${cmd}).`;
   else if (item.kind === 'subtask') out = `La personne a ajouté une étape à la tâche « ${title} » depuis Kitrys : « ${text} ». Ajoute-la à ta liste d’étapes (même titre) et fais-la à son tour.`;
+  else if (item.kind === 'continue') out = `La personne demande, depuis Kitrys, de poursuivre la tâche « ${title} ». Poursuivez-la là où vous en étiez.`;
+  else if (item.kind === 'stop') out = `La personne demande, depuis Kitrys, d’arrêter de travailler sur la tâche « ${title} ». Arrêtez-vous maintenant et dites en une phrase où vous en êtes.`;
   else if (item.kind === 'carte') out = text; // lot 5 : le message de rangement est déjà écrit par Kitrys, rendu tel quel
   else return '';
   return `<kitrys-message>${out}</kitrys-message>`;
@@ -588,10 +590,11 @@ export async function cmdMap(args) {
   const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
   if (a.action !== 'lire' && a.action !== 'ecrire') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire.', error: true };
   if (a.action === 'lire') {
-    const res = await api('GET', `map?repo=${repo.hash}`, token, null, 15000);
+    const res = await api('GET', `map?repo=${repo.hash}${a.complet === true ? '&complet=1' : ''}`, token, null, 15000);
     if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 200)}`, error: true };
     const j = res.json || {};
     const out = [String(j.text || '')];
+    if (j.view === 'short') out.push('', 'Vue COURTE : les lignes « · » sont des repères (ni modules ni tâches) et ne se recopient pas. Seules les tâches « À ranger » arrivées depuis le dernier rangement sont listées. Écrivez seulement ce qui bouge : un texte partiel est accepté, ce que vous n’écrivez pas n’est ni supprimé ni déplacé. Pour tout voir : action « lire » avec complet: true.');
     out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
     if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
     if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
@@ -603,6 +606,7 @@ export async function cmdMap(args) {
   if (typeof a.texte === 'string') body.text = filterSecrets(a.texte).slice(0, 40000);
   if (typeof a.nom === 'string' && a.nom.trim()) body.name = filterSecrets(a.nom).slice(0, 100);
   if (typeof a.instructionId === 'string' && a.instructionId) body.instructionId = a.instructionId;
+  if (Array.isArray(a.groupes)) body.groupes = a.groupes.slice(0, 10).map((g) => (g && typeof g === 'object' ? { ...g, ...(typeof g.titre === 'string' ? { titre: filterSecrets(g.titre).slice(0, 120) } : {}) } : g));
   if (Array.isArray(a.taches)) body.taches = a.taches.slice(0, 20).map((t) => (t && typeof t === 'object' ? { ...t, ...(typeof t.titre === 'string' ? { titre: filterSecrets(t.titre).slice(0, 200) } : {}), ...(typeof t.description === 'string' ? { description: filterSecrets(t.description).slice(0, 4000) } : {}) } : t));
   const res = await api('POST', 'map', token, body, 30000);
   if (res.status !== 200) return { text: `La carte n’a pas été écrite (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 1500)}`, error: true };
@@ -668,7 +672,7 @@ export function levelOf(st) {
 }
 
 /** Messages ajoutés par Claude Code lui-même (fin d'un sous-agent, notification, rappel) : jamais comptés comme une demande. */
-export const INJECTED = /^\s*<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|cross-session-message|bash-(input|stdout|stderr))\b/;
+export const INJECTED = /^\s*(<(agent-message|task-notification|system-reminder|local-command-[a-z]+|command-(name|message|args)|side-sessions-event|kitrys-message|ci-monitor-event|cross-session-message|bash-(input|stdout|stderr))\b|\[SYSTEM NOTIFICATION|Permission granted for this exact command)/i;
 
 export const GO_GUARD_TEXT = 'La personne a demandé à donner son accord : ta question précédente attend sa réponse. Ne commence pas l’étape suivante ; traite seulement ce message, puis rappelle la question en attente.';
 /** Le contexte « attendre le go » : seulement si le réglage est « Attendre ma réponse » et que la séance attend une réponse. */
