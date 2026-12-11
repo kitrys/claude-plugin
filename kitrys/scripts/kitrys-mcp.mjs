@@ -38,7 +38,7 @@ export const CONNECT_TOOL = {
 
 export const MAP_TOOL = {
   name: 'kitrys_carte',
-  description: 'Lit (vue courte par défaut) ou écrit la carte du projet Kitrys du dossier courant (modules, sous-modules, tâches avec leurs identifiants). Écrivez seulement ce qui bouge. À appeler quand un message de Kitrys demande de ranger le projet, ou quand la personne le demande. Ne modifie pas le code.',
+  description: 'Lit (vue courte par défaut) ou écrit la carte du projet Kitrys du dossier courant (modules, sous-modules, tâches avec leurs identifiants). Écrivez seulement ce qui bouge. Titre court : en rangeant, donnez à chaque tâche « Demande : … » un titre court et clair (60 signes au plus, un résumé de la tâche) en l’écrivant dans sa ligne « - titre [t:id] » ; la demande d’origine est gardée à part et reste visible dans Kitrys. Règle : tout module de plus de 8 tâches se découpe en sous-modules nommés (2 niveaux de modules au plus : un module de racine peut avoir des sous-modules ; un sous-module trop chargé se découpe en remontant ses groupes au même niveau que lui, sous le module de racine). À appeler quand un message de Kitrys demande de ranger le projet, ou quand la personne le demande. Ne modifie pas le code.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -64,7 +64,7 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.12.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.12.2' } });
     case 'ping': return ok(id, {});
     case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
     case 'tools/call': {

@@ -162,6 +162,17 @@ async function api(method, path, token, body, timeoutMs = 10000) {
   } catch (e) { return { status: 0, json: null, error: String(e?.name || e) }; } finally { clearTimeout(timer); }
 }
 
+/** Le message et le code d'une réponse d'erreur, quelle que soit sa forme : {message}, {error:{message}}, message tableau (chaînes ou objets). */
+export function errorParts(json, status) {
+  const j = json && typeof json === 'object' ? json : {};
+  const inner = j.error && typeof j.error === 'object' ? j.error : {};
+  const one = (m) => (typeof m === 'string' ? m : m && typeof m === 'object' ? one(m.message ?? m.error ?? '') : m === undefined || m === null ? '' : String(m));
+  const raw = j.message ?? inner.message ?? (typeof j.error === 'string' ? j.error : undefined);
+  const message = (Array.isArray(raw) ? raw.map(one).filter(Boolean).join(' ; ') : one(raw)).trim();
+  const code = [j.code, inner.code].find((c) => typeof c === 'string' || typeof c === 'number') ?? status ?? 'réseau';
+  return { code: String(code), message };
+}
+
 export const NOT_CONNECTED = 'Kitrys n’est pas encore connecté : tapez /kitrys:connecter.';
 
 const isPaused = () => (readJson(file('pause.json'), { until: 0 }).until || 0) > nowMs();
@@ -180,7 +191,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.12.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.12.2' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -576,7 +587,7 @@ export async function cmdPlan(sid, raw) {
   if (Array.isArray(body.subtasks)) body.subtasks = body.subtasks.map((t) => ({ ...t, ...(typeof t?.title === 'string' ? { title: filterSecrets(t.title).slice(0, 200) } : {}) }));
   const res = await api('POST', 'plan', token, body, 15000);
   if (res.status === 200) return 'Plan enregistré dans Kitrys. La personne va le valider.';
-  return `Le plan n’a pas été enregistré (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 200)}`;
+  return `Le plan n’a pas été enregistré (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 200)}`;
 }
 
 /**
@@ -591,7 +602,7 @@ export async function cmdMap(args) {
   if (a.action !== 'lire' && a.action !== 'ecrire') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire.', error: true };
   if (a.action === 'lire') {
     const res = await api('GET', `map?repo=${repo.hash}${a.complet === true ? '&complet=1' : ''}`, token, null, 15000);
-    if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 200)}`, error: true };
+    if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 200)}`, error: true };
     const j = res.json || {};
     const out = [String(j.text || '')];
     if (j.view === 'short') out.push('', 'Vue COURTE : les lignes « · » sont des repères (ni modules ni tâches) et ne se recopient pas. Seules les tâches « À ranger » arrivées depuis le dernier rangement sont listées. Écrivez seulement ce qui bouge : un texte partiel est accepté, ce que vous n’écrivez pas n’est ni supprimé ni déplacé. Pour tout voir : action « lire » avec complet: true.');
@@ -609,12 +620,17 @@ export async function cmdMap(args) {
   if (Array.isArray(a.groupes)) body.groupes = a.groupes.slice(0, 10).map((g) => (g && typeof g === 'object' ? { ...g, ...(typeof g.titre === 'string' ? { titre: filterSecrets(g.titre).slice(0, 120) } : {}) } : g));
   if (Array.isArray(a.taches)) body.taches = a.taches.slice(0, 20).map((t) => (t && typeof t === 'object' ? { ...t, ...(typeof t.titre === 'string' ? { titre: filterSecrets(t.titre).slice(0, 200) } : {}), ...(typeof t.description === 'string' ? { description: filterSecrets(t.description).slice(0, 4000) } : {}) } : t));
   const res = await api('POST', 'map', token, body, 30000);
-  if (res.status !== 200) return { text: `La carte n’a pas été écrite (${res.json?.code || res.status || 'réseau'}) : ${String(res.json?.message || 'réessaie plus tard').slice(0, 1500)}`, error: true };
+  if (res.status !== 200) return { text: `La carte n’a pas été écrite (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 1500)}`, error: true };
   const j = res.json || {};
-  const out = [j.state === 'proposed' ? 'Rangement enregistré comme proposition : la personne le valide dans Kitrys avant qu’il s’applique. Ne le réécrivez pas en attendant.' : 'Carte à jour dans Kitrys.'];
+  // Le serveur rend maintenant un résumé court (ce qui a bougé, avertissements, reste « À ranger ») : on l'affiche tel quel.
+  // Ancien serveur (carte entière dans `text`) : même affichage qu'avant.
+  const legacy = j.state === 'proposed' ? 'Rangement enregistré comme proposition : la personne le valide dans Kitrys avant qu’il s’applique. Ne le réécrivez pas en attendant.' : 'Carte à jour dans Kitrys.';
+  const text = String(j.text || '');
+  if (/^(Carte à jour\.|Rangement enregistré comme proposition)/.test(text)) return { text: `${text}\nPour revoir la carte : action « lire » (complet: true pour la carte entière).`, error: false };
+  const out = [legacy];
   if (Array.isArray(j.created) && j.created.length) out.push(`Tâches créées : ${j.created.map((c) => `« ${c.title} » [t:${c.id}]`).join(', ')}.`);
   for (const w of Array.isArray(j.warnings) ? j.warnings : []) out.push(`Attention : ${String(w).slice(0, 300)}`);
-  out.push('', String(j.text || ''));
+  out.push('', text);
   return { text: out.join('\n'), error: false };
 }
 
