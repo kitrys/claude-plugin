@@ -191,7 +191,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.13.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.14.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
