@@ -201,7 +201,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.19.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.20.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -847,6 +847,12 @@ export function readForfait() {
   return f && Number.isFinite(f.pct) && nowMs() - (f.at || 0) < 15 * 60 * 1000 ? f.pct : null;
 }
 
+/** Lot 6d : part de la semaine déjà utilisée (barre d'état), ou null. */
+export function readWeek() {
+  const f = readJson(file('forfait.json'), null);
+  return f && Number.isFinite(f.weekPct) && nowMs() - (f.at || 0) < 15 * 60 * 1000 ? f.weekPct : null;
+}
+
 /** Fin de la tranche de 5 h en millisecondes (Claude Code la donne en secondes), ou undefined. */
 export function readResetsAt() {
   const r = readJson(file('forfait.json'), null)?.resetsAt;
@@ -889,7 +895,7 @@ async function cmdTurnEnd(input) {
   const tt = Object.entries(t.taskTokens || {}).filter(([k, n]) => k && n > 0).slice(0, 50).map(([k, n]) => ({ content: cutForLevel(k, level, 300), tokens: n })).filter((x) => x.content);
   if (tt.length) data.taskTokens = tt;
   const end = readForfait();
-  if (Number.isFinite(st.quotaStart) && end !== null && end >= st.quotaStart) data.quota = { start: st.quotaStart, end, ...(readResetsAt() ? { resetsAt: readResetsAt() } : {}) };
+  if (Number.isFinite(st.quotaStart) && end !== null && end >= st.quotaStart) data.quota = { start: st.quotaStart, end, ...(readResetsAt() ? { resetsAt: readResetsAt() } : {}), ...(readWeek() !== null ? { week: readWeek() } : {}) };
   await enqueue({ ...st, pos: t.pos }, [['turn_end', data]]);
   writeState(st.sid, { ...readState(st.sid), doing: t.doing || '', awaiting, askDenied: false, ...(end !== null ? { quotaStart: end } : {}) });
   spawnSend();
@@ -901,7 +907,7 @@ export function cmdStatusline(raw) {
   const pct = j?.rate_limits?.five_hour?.used_percentage;
   if (!Number.isFinite(pct)) return '';
   const v = Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
-  try { writeJson(file('forfait.json'), { pct: v, at: nowMs(), ...(j?.rate_limits?.five_hour?.resets_at ? { resetsAt: j.rate_limits.five_hour.resets_at } : {}) }); } catch { /* sans effet */ }
+  try { writeJson(file('forfait.json'), { pct: v, at: nowMs(), ...(Number.isFinite(j?.rate_limits?.seven_day?.used_percentage) ? { weekPct: Math.max(0, Math.min(100, Math.round(j.rate_limits.seven_day.used_percentage * 10) / 10)) } : {}), ...(j?.rate_limits?.five_hour?.resets_at ? { resetsAt: j.rate_limits.five_hour.resets_at } : {}) }); } catch { /* sans effet */ }
   return `Tranche de 5 h : ${Math.round(v)} %`;
 }
 
