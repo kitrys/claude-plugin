@@ -191,7 +191,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.14.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.15.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -599,7 +599,7 @@ export async function cmdMap(args) {
   if (!token) return { text: `${NOT_CONNECTED} La carte n’a pas été lue.`, error: true };
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
-  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint.', error: true };
+  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint d’une semaine (du lundi au dimanche par défaut).', error: true };
   if (a.action === 'sprint') {
     // Lot 6a : Claude PROPOSE ; la personne démarre le sprint dans Kitrys.
     const body = { repo: repo.hash, titre: filterSecrets(String(a.titre ?? '')).slice(0, 80), objectif: filterSecrets(String(a.objectif ?? '')).slice(0, 300), debut: String(a.debut ?? ''), fin: String(a.fin ?? ''), stories: Array.isArray(a.stories) ? a.stories.slice(0, 30).map((x) => String(x).slice(0, 70)) : [] };
