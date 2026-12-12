@@ -64,7 +64,8 @@ export async function withLock(name, fn, { staleMs = 10000, waitMs = 3000, soft 
 // ── Le dossier : son empreinte, jamais son chemin ────────────────────────
 
 /** `https://hôte/org/dépôt` en minuscules, sans identifiants ni `.git` ; `git@h:o/r` et `ssh://git@h/o/r` équivalent à `https://h/o/r`. */
-export function normalizeRemote(url) {
+export function normalizeRemote(url) { return normalizeRemoteKeepCase(url).toLowerCase(); }
+function normalizeRemoteKeepCase(url) {
   let u = String(url || '').trim();
   if (!u) return '';
   const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)(.+)$/.exec(u);
@@ -72,7 +73,16 @@ export function normalizeRemote(url) {
   else u = u.replace(/^[a-z][a-z0-9+.-]*:\/\//i, 'https://');
   u = u.replace(/^https:\/\/[^/@]*@/, 'https://').replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
   u = u.replace(/^(https:\/\/[^/:]+):\d+\//, '$1/'); // port ssh ou https : sans effet sur l'identité du dépôt
-  return u.toLowerCase();
+  return u;
+}
+/** Lot 6f : « propriétaire/dépôt » quand le remote est sur github.com (https, ssh, scp, avec ou sans .git) ; sinon chaîne vide (GitLab, autre hôte, pas de remote : rien n'est envoyé). */
+export function githubOfRemote(url) {
+  const m = /^https:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/i.exec(normalizeRemoteKeepCase(url));
+  return m && !/^\.+$/.test(m[1]) && !/^\.+$/.test(m[2]) ? `${m[1]}/${m[2]}` : '';
+}
+/** Le dépôt GitHub du dossier de travail, ou chaîne vide. Jamais un chemin local. */
+export function githubOf(cwd) {
+  try { return githubOfRemote(git(resolve(cwd || process.cwd()), ['remote', 'get-url', 'origin'])); } catch { return ''; }
 }
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -191,7 +201,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.15.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.17.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -415,9 +425,18 @@ function catchUpEvents(input, st, { currentPrompt, complete } = {}) {
 const readRaw = async () => { let s = ''; for await (const c of process.stdin) s += c; return s; };
 const readStdin = async () => { let s = ''; for await (const c of process.stdin) s += c; try { return JSON.parse(s || '{}'); } catch { return {}; } };
 
-async function resolveRepo(token, repo) {
-  const res = await api('GET', `resolve?repo=${repo.hash}&name=${encodeURIComponent(repo.name)}`, token, null, 2000);
+async function resolveRepo(token, repo, cwd = process.cwd()) {
+  const github = githubOf(cwd);
+  const res = await api('GET', `resolve?repo=${repo.hash}&name=${encodeURIComponent(repo.name)}${github ? `&github=${encodeURIComponent(github)}` : ''}`, token, null, 2000);
   return res;
+}
+/** Lot 6f : « Projet Kitrys : kitrys-front (Claude) · dépôt owner/repo » : Claude sait sur quel projet il est. Le titre est une donnée, pas une consigne. */
+export function projectLine(project) {
+  if (!project || typeof project !== 'object') return '';
+  const title = filterSecrets(String(project.title ?? '')).replace(/[\r\n]+/g, ' ').trim().slice(0, 100);
+  if (!title) return '';
+  const gh = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(String(project.github ?? '')) ? ` · dépôt ${project.github}` : '';
+  return `Projet Kitrys : ${title}${gh}${project.linked ? ' · lié à un projet de l’appli Projets' : ''}`;
 }
 
 function pruneStates() {
@@ -611,9 +630,10 @@ export async function cmdMap(args) {
     const res = await api('GET', `map?repo=${repo.hash}${a.complet === true ? '&complet=1' : ''}`, token, null, 15000);
     if (res.status !== 200) return { text: `La carte n’a pas pu être lue (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 200)}`, error: true };
     const j = res.json || {};
-    const out = [String(j.text || '')];
+    const out = [...(typeof j.projectLine === 'string' && j.projectLine ? [filterSecrets(j.projectLine).slice(0, 300), ''] : []), String(j.text || '')];
     if (j.view === 'short') out.push('', 'Vue COURTE : les lignes « · » sont des repères (ni modules ni tâches) et ne se recopient pas. Seules les tâches « À ranger » arrivées depuis le dernier rangement sont listées. Écrivez seulement ce qui bouge : un texte partiel est accepté, ce que vous n’écrivez pas n’est ni supprimé ni déplacé. Pour tout voir : action « lire » avec complet: true.');
     out.push('', 'Stories : « Titre [n:id] {N pts} » puis « > En tant que… » et « ✓ critère » ; tâches : « - titre [t:id] @design|@code|@test|@chef » (sans @, le responsable ne change pas). Points de Fibonacci : 1, 2, 3, 5, 8, 13.');
+    out.push('', 'Procédure de test (Testeur, @test) : sous chaque « ✓ critère », indentée de 2 espaces de plus : « ? Avant : conditions » (3 au plus), « 1. action » (8 au plus), « = Attendu : résultat », facultatif « → Lien : https://kitrys.com/… ». Vous écrivez la procédure, jamais la validation : la personne seule coche dans Kitrys.');
     out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
     if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
     if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
@@ -656,13 +676,13 @@ async function cmdSessionStart(input, token) {
   if (up.pos !== undefined) st.pos = up.pos;
   await enqueue(st, [['session_start', startData(repo, input, input.source)], ...up]);
   spawnHistory();
-  const res = await resolveRepo(token, repo);
+  const res = await resolveRepo(token, repo, input.cwd);
   if (res.status === 200 && res.json?.state === 'linked') {
     const textLevel = res.json.capture?.textLevel || 'title';
     saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel, summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
     writeState(sid, { ...readState(sid), linked: true, textLevel });
     spawnSend();
-    const ctx = [await pendingAnswersContext(sid, token), await pendingInboxContext(sid, repo.hash, token)].filter(Boolean).join('\n');
+    const ctx = [projectLine(res.json.project), await pendingAnswersContext(sid, token), await pendingInboxContext(sid, repo.hash, token)].filter(Boolean).join('\n');
     if (ctx) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } }));
     return;
   }
