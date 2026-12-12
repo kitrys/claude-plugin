@@ -201,7 +201,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.17.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.18.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -618,7 +618,15 @@ export async function cmdMap(args) {
   if (!token) return { text: `${NOT_CONNECTED} La carte n’a pas été lue.`, error: true };
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
-  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint d’une semaine (du lundi au dimanche par défaut).', error: true };
+  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint' && a.action !== 'jalons') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint d’une semaine (du lundi au dimanche par défaut), « jalons » pour proposer des jalons de livraison.', error: true };
+  if (a.action === 'jalons') {
+    // Lot 6g : Claude PROPOSE des jalons de livraison ; la personne les valide (et fait tout le reste) dans Kitrys.
+    const ids = (x) => (Array.isArray(x) ? x.slice(0, 60).map((v) => String(v).slice(0, 70)) : []);
+    const jalons = Array.isArray(a.jalons) ? a.jalons.slice(0, 10).map((j) => ({ titre: filterSecrets(String(j?.titre ?? '')).slice(0, 80), date: String(j?.date ?? ''), stories: ids(j?.stories), epics: ids(j?.epics), note: filterSecrets(String(j?.note ?? '')).slice(0, 240) })) : [];
+    const res = await api('POST', 'map/milestones', token, { repo: repo.hash, jalons }, 20000);
+    if (res.status !== 200) return { text: `Les jalons n’ont pas été proposés (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 500)}`, error: true };
+    return { text: String(res.json?.text || 'Jalons proposés : la personne les valide dans Kitrys.'), error: false };
+  }
   if (a.action === 'sprint') {
     // Lot 6a : Claude PROPOSE ; la personne démarre le sprint dans Kitrys.
     const body = { repo: repo.hash, titre: filterSecrets(String(a.titre ?? '')).slice(0, 80), objectif: filterSecrets(String(a.objectif ?? '')).slice(0, 300), debut: String(a.debut ?? ''), fin: String(a.fin ?? ''), stories: Array.isArray(a.stories) ? a.stories.slice(0, 30).map((x) => String(x).slice(0, 70)) : [] };

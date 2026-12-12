@@ -42,7 +42,7 @@ export const MAP_TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['lire', 'ecrire', 'sprint'], description: '« lire » rend la carte en texte ; « ecrire » la réécrit ; « sprint » PROPOSE un sprint d’une semaine (titre, objectif, debut, fin, stories) que la personne valide dans Kitrys.' },
+      action: { type: 'string', enum: ['lire', 'ecrire', 'sprint', 'jalons'], description: '« lire » rend la carte en texte ; « ecrire » la réécrit ; « jalons » PROPOSE des jalons de livraison (roadmap rapide) que la personne valide dans Kitrys (onglet Roadmap) ; « sprint » PROPOSE un sprint d’une semaine (titre, objectif, debut, fin, stories) que la personne valide dans Kitrys.' },
       complet: { type: 'boolean', description: 'Avec « lire » : true pour la carte entière. Par défaut une vue courte (modules avec leur nombre de tâches, et seulement les tâches « À ranger » arrivées depuis le dernier rangement).' },
       texte: { type: 'string', description: 'La carte, ou seulement les modules et tâches qui bougent (écriture partielle acceptée : ce qui manque n’est ni supprimé ni déplacé), 2 espaces par niveau, première ligne = nom du projet. « [n:id] » : module existant ; « - … [t:id] » : tâche existante ; une ligne sans [n:…] crée un module. Un module absent du texte n’est jamais supprimé.' },
       nom: { type: 'string', description: 'Un nom clair pour le projet (ignoré si la personne l’a déjà nommé).' },
@@ -52,6 +52,7 @@ export const MAP_TOOL = {
       objectif: { type: 'string', maxLength: 300, description: 'Avec « sprint » : l’objectif en une phrase.' },
       debut: { type: 'string', description: 'Avec « sprint » : AAAA-MM-JJ.' },
       fin: { type: 'string', description: 'Avec « sprint » : AAAA-MM-JJ, facultatif : par défaut début + 6 jours. Sprints d’UNE SEMAINE, du lundi au dimanche par défaut : engagez ce que l’équipe d’agents peut finir en une semaine.' },
+      jalons: { type: 'array', maxItems: 10, description: 'Avec « jalons » : 10 au plus, chacun { titre, date AAAA-MM-JJ (de préférence la fin d’un sprint), stories: [« n:id »], epics: [« n:id »], note }. Il faut au moins une story ou un epic par jalon. Une nouvelle proposition remplace vos propositions non validées ; vous ne validez, ne déplacez ni ne supprimez jamais un jalon.', items: { type: 'object', properties: { titre: { type: 'string', maxLength: 80 }, date: { type: 'string' }, stories: { type: 'array', items: { type: 'string', maxLength: 70 } }, epics: { type: 'array', items: { type: 'string', maxLength: 70 } }, note: { type: 'string', maxLength: 240 } }, required: ['titre', 'date'] } },
       stories: { type: 'array', maxItems: 30, description: 'Avec « sprint » : les stories engagées, « n:id » (un sous-module, de préférence estimé).', items: { type: 'string', maxLength: 70 } },
       taches: { type: 'array', maxItems: 20, description: 'Tâches à créer (le texte ne crée jamais de tâche).', items: { type: 'object', properties: { titre: { type: 'string' }, 'nœud': { type: 'string', description: '« n:identifiant » du module, ou le chemin « Module > Sous-module ».' }, description: { type: 'string' } }, required: ['titre', 'nœud'] } },
     },
@@ -69,7 +70,7 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.17.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.18.0' } });
     case 'ping': return ok(id, {});
     case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
     case 'tools/call': {
