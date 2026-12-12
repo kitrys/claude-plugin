@@ -201,7 +201,7 @@ export async function flush({ retryDelays = RETRY_DELAYS_MS } = {}) {
       for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
       let res = null;
       for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.18.0' }, events: batch.map((l) => l.e) });
+        res = await api('POST', 'events', token, { client: { tool: 'claude-code', version: '0.19.0' }, events: batch.map((l) => l.e) });
         if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
         if (attempt < retryDelays.length) await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
@@ -642,6 +642,7 @@ export async function cmdMap(args) {
     if (j.view === 'short') out.push('', 'Vue COURTE : les lignes « · » sont des repères (ni modules ni tâches) et ne se recopient pas. Seules les tâches « À ranger » arrivées depuis le dernier rangement sont listées. Écrivez seulement ce qui bouge : un texte partiel est accepté, ce que vous n’écrivez pas n’est ni supprimé ni déplacé. Pour tout voir : action « lire » avec complet: true.');
     out.push('', 'Stories : « Titre [n:id] {N pts} » puis « > En tant que… » et « ✓ critère » ; tâches : « - titre [t:id] @design|@code|@test|@chef » (sans @, le responsable ne change pas). Points de Fibonacci : 1, 2, 3, 5, 8, 13.');
     out.push('', 'Procédure de test (Testeur, @test) : sous chaque « ✓ critère », indentée de 2 espaces de plus : « ? Avant : conditions » (3 au plus), « 1. action » (8 au plus), « = Attendu : résultat », facultatif « → Lien : https://kitrys.com/… ». Vous écrivez la procédure, jamais la validation : la personne seule coche dans Kitrys.');
+    out.push('', 'Spécification ou réalisation : une demande dont vous rendez un plan ou une question qui attend la personne est une SPÉCIFICATION (Kitrys la repère seul ; vous pouvez écrire « - titre [t:id] @spec ») : sa validation vaut accord pour réaliser le plan. Une demande codée directement est une RÉALISATION. Vous ne donnez jamais l’accord vous-même.');
     out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
     if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
     if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
