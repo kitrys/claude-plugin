@@ -1,8 +1,8 @@
 ---
-description: Ranger les tâches du projet Kitrys de ce dossier dans des modules (sans écrire de code)
+description: Structurer le projet Kitrys de ce dossier : ranger ses tâches dans des modules, stories et sprints (sans écrire de code)
 ---
 
-La personne veut que tu ranges le projet Kitrys de ce dossier. Ne modifie aucun fichier du dépôt et n'écris pas de code.
+La personne veut que tu structures le projet Kitrys de ce dossier (commande /kitrys:structure) : range ses tâches dans des modules. Ne modifie aucun fichier du dépôt et n'écris pas de code.
 
 1. Appelle l'outil MCP `kitrys_carte` avec `action: "lire"`. Tu obtiens par défaut une **vue courte** (les modules avec leur nombre de tâches, et seulement les tâches de « À ranger » arrivées depuis le dernier rangement ; les lignes « · » sont des repères) ; ajoute `complet: true` pour la carte entière. Tu obtiens la carte en texte avec les identifiants : « [n:…] » pour un module, « - … [t:…] » pour une tâche, et le bloc « À ranger » avec les tâches sans module.
 2. Range **toutes** les tâches de « À ranger » : crée les modules utiles (trois ou quatre mots, clairs, pas plus de 8 modules à la racine), mets chaque tâche sous le bon module (ou sous-module), regroupe les tâches voisines. Donne un nom clair au projet (première ligne) sauf si la carte dit que la personne l'a déjà nommé. Ne déplace pas les tâches que la personne a placées à la main.
