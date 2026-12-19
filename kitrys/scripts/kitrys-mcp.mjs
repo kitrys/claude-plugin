@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Kitrys : petit serveur MCP (stdio, JSON-RPC 2.0 ligne par ligne, aucune dépendance) livré par le plugin.
-// Il expose `kitrys_planifier` (lot 4b), `kitrys_historique` (lot 4c), `kitrys_connecter` (lot 4d) et `kitrys_carte` (lot 5), le premier enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
+// Il expose `kitrys_planifier` (lot 4b), `kitrys_historique` (lot 4c), `kitrys_connecter` (lot 4d), `kitrys_carte` (lot 5), `kitrys_tache` et `kitrys_mettre_a_jour` (lot 7), le premier enregistre le plan de Claude sur une tâche du backlog (même appel que la commande `planifier`).
 // Un outil MCP passe là où une commande Bash écrite en heredoc est refusée par le classificateur du mode automatique de Claude Code.
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { cmdConnect, cmdHistory, cmdMap, cmdPlan } from './kitrys-hook.mjs';
+import { cmdConnect, cmdHistory, cmdMap, cmdPlan, cmdTask, cmdUpdate, pluginVersion } from './kitrys-hook.mjs';
 
 export const TOOL = {
   name: 'kitrys_planifier',
@@ -60,6 +60,32 @@ export const MAP_TOOL = {
   },
 };
 
+export const TASK_TOOL = {
+  name: 'kitrys_tache',
+  description: 'Crée, liste ou fait avancer des tâches dans le projet Kitrys du dossier courant. À utiliser quand la personne demande une tâche, ou en fin de tour pour enregistrer un travail à suivre que la personne a accepté ou une chose que seule la personne peut faire (pour: « personne »). Ne jamais s’en servir pour recopier votre propre liste d’étapes. Une tâche déjà ouverte de même titre n’est jamais doublée. Vous ne validez jamais : « faite » veut dire « à valider par la personne », et une tâche confiée à la personne ne vous appartient pas.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['creer', 'lister', 'avancer'], description: '« creer » enregistre des tâches ; « lister » rend les tâches ouvertes (avec leur identifiant) ; « avancer » passe une tâche à « en_cours » ou « faite ».' },
+      titre: { type: 'string', maxLength: 200, description: 'Avec « creer » : le titre d’une seule tâche (sinon utilisez « taches »).' },
+      description: { type: 'string', description: 'Avec « creer » et « titre » : pourquoi et quoi faire, en une ou deux phrases.' },
+      pour: { type: 'string', enum: ['claude', 'personne'], description: 'Avec « creer » : « claude » (par défaut) ou « personne » quand seule la personne peut le faire.' },
+      module: { type: 'string', description: 'Avec « creer » : le module de la carte (« n:id » ou nom), sinon la tâche va dans « À ranger ».' },
+      taches: { type: 'array', minItems: 1, maxItems: 20, description: 'Avec « creer » : 1 à 20 tâches.', items: { type: 'object', properties: { titre: { type: 'string', maxLength: 200 }, description: { type: 'string' }, pour: { type: 'string', enum: ['claude', 'personne'] }, module: { type: 'string' } }, required: ['titre'] } },
+      id: { type: 'string', description: 'Avec « avancer » : l’identifiant de la tâche, donné par « lister ».' },
+      etat: { type: 'string', enum: ['en_cours', 'faite'], description: 'Avec « avancer ».' },
+      sid: { type: 'string', description: 'Facultatif : l’identifiant de la séance, s’il est connu.' },
+    },
+    required: ['action'],
+  },
+};
+
+export const UPDATE_TOOL = {
+  name: 'kitrys_mettre_a_jour',
+  description: 'Met à jour le plugin Kitrys (actualise le catalogue « kitrys » puis met le plugin à jour avec la commande claude). À appeler seulement quand la personne le demande (/kitrys:mettre-a-jour) : jamais de mise à jour sans son geste. Rend une phrase simple ; la nouvelle version s’utilise après /reload-plugins ou un redémarrage.',
+  inputSchema: { type: 'object', properties: {} },
+};
+
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
@@ -70,9 +96,9 @@ export async function handle(msg) {
   if (id === undefined || id === null) return null; // notification (initialized, cancelled…) : pas de réponse
   switch (method) {
     case 'initialize':
-      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: '0.21.0' } });
+      return ok(id, { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'kitrys-seances', version: pluginVersion() } });
     case 'ping': return ok(id, {});
-    case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL] });
+    case 'tools/list': return ok(id, { tools: [TOOL, HISTORY_TOOL, CONNECT_TOOL, MAP_TOOL, TASK_TOOL, UPDATE_TOOL] });
     case 'tools/call': {
       if (params?.name === HISTORY_TOOL.name) {
         const text = await cmdHistory();
@@ -84,6 +110,14 @@ export async function handle(msg) {
       }
       if (params?.name === MAP_TOOL.name) {
         const r = await cmdMap(params.arguments);
+        return ok(id, { content: [{ type: 'text', text: r.text }], isError: r.error });
+      }
+      if (params?.name === TASK_TOOL.name) {
+        const r = await cmdTask(params.arguments);
+        return ok(id, { content: [{ type: 'text', text: r.text }], isError: r.error });
+      }
+      if (params?.name === UPDATE_TOOL.name) {
+        const r = await cmdUpdate();
         return ok(id, { content: [{ type: 'text', text: r.text }], isError: r.error });
       }
       if (params?.name !== TOOL.name) return fail(id, -32602, `Outil inconnu : ${String(params?.name).slice(0, 60)}`);
