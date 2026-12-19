@@ -94,7 +94,7 @@ LinkedIn interdit l'automatisation ; le compte de la personne est en jeu. Elle l
 - Avant **chaque** profil : `prospection_ouvrir_profil { url }`. Si la réponse n'autorise pas, n'ouvrez pas.
 - Un profil à la fois, en le lisant vraiment. Pas de script, pas d'extraction en masse, pas d'onglets en série.
 - Pendant une recherche : aucune invitation, aucun message, aucun « j'aime », aucun abonnement.
-  Les messages déjà validés ont leur propre méthode : `envoyer-linkedin`.
+  Les messages déjà validés ont leur propre méthode : `envoyer-messages`.
 - **Arrêtez tout** au premier avertissement, contrôle « êtes-vous humain » ou demande de connexion. Ne le contournez jamais,
   ne remplissez jamais un mot de passe. Appelez `prospection_avertissement { lieu: "linkedin", motif }` (LinkedIn s'éteint pour la personne),
   puis dites-lui ce que vous avez vu.

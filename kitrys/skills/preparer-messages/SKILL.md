@@ -13,7 +13,7 @@ Vous écrivez ; la personne lit, corrige et valide dans Kitrys. **Rien ne part s
 2. Pour chacune, choisissez **un seul fait récent et professionnel** qui justifie de lui écrire. Aucun ne tient ? Dites-le, n'écrivez pas.
 3. Écrivez le message et une ou deux relances.
 4. `prospection_proposer_message`, par lots de 10 au plus. Un nouveau dépôt remplace un texte pas encore validé.
-5. Bilan court, puis : « Ils vous attendent dans Préparé par Claude. »
+5. Bilan court, puis : « Ils vous attendent dans Préparé par Claude. Une fois validés, dites-moi : Envoie mes messages validés. »
 
 ## Un bon message
 
