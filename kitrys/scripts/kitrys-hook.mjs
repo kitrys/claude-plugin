@@ -22,11 +22,11 @@ const KEEP_CODES = ['REPO_NOT_LINKED', 'PROJECT_ACCESS_LOST'];
 
 // ── Réglages et fichiers ─────────────────────────────────────────────────
 
-const home = () => process.env.KITRYS_HOME || join(homedir(), '.kitrys');
+export const home = () => process.env.KITRYS_HOME || join(homedir(), '.kitrys');
 const apiBase = () => (process.env.KITRYS_API_URL || 'https://api.kitrys.com/api/v1').replace(/\/+$/, '');
-const file = (name) => join(home(), name);
-const ensureHome = () => { mkdirSync(join(home(), 'seances'), { recursive: true, mode: 0o700 }); };
-const nowMs = () => Number(process.env.KITRYS_NOW_MS) || Date.now();
+export const file = (name) => join(home(), name);
+export const ensureHome = () => { mkdirSync(join(home(), 'seances'), { recursive: true, mode: 0o700 }); };
+export const nowMs = () => Number(process.env.KITRYS_NOW_MS) || Date.now();
 
 export function log(line) {
   try {
@@ -46,8 +46,8 @@ export function readToken() {
   return t.startsWith('kit_pat_') ? t : '';
 }
 
-function readJson(f, fallback) { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } }
-function writeJson(f, v) { ensureHome(); const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 }); renameSync(tmp, f); }
+export function readJson(f, fallback) { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } }
+export function writeJson(f, v) { ensureHome(); const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 }); renameSync(tmp, f); }
 
 /** La version du plugin, lue dans `.claude-plugin/plugin.json` (jamais écrite en dur ailleurs). */
 export function pluginVersion() {
@@ -137,7 +137,7 @@ export function repoIdentity(cwd) {
 
 // ── État par séance et file d'attente ────────────────────────────────────
 
-const safeSid = (sid) => (/^[A-Za-z0-9_-]{1,100}$/.test(String(sid || '')) ? String(sid) : '');
+export const safeSid = (sid) => (/^[A-Za-z0-9_-]{1,100}$/.test(String(sid || '')) ? String(sid) : '');
 const statePath = (sid) => join(home(), 'seances', `${sid}.json`);
 export const readState = (sid) => readJson(statePath(sid), null);
 const writeState = (sid, st) => writeJson(statePath(sid), st);
@@ -146,7 +146,7 @@ const writeState = (sid, st) => writeJson(statePath(sid), st);
  * et le serveur jetait l'événement suivant comme un double.
  */
 const patchState = (sid, patch) => withLock('verrou', () => { const { seq: _s, ...rest } = patch; writeState(sid, { ...(readState(sid) || {}), ...rest }); return true; });
-const depots = () => readJson(file('depots.json'), {});
+export const depots = () => readJson(file('depots.json'), {});
 const saveDepot = (repo, patch) => { const d = depots(); d[repo] = { ...(d[repo] || {}), ...patch }; writeJson(file('depots.json'), d); };
 
 /** Ajoute des lignes à la file puis la borne : 24 h et 5 Mo au plus, les plus anciennes jetées. */
@@ -215,7 +215,7 @@ function mergeBox(lines) {
 }
 
 /** Ajoute des événements d'une séance : numérote (`seq`), range dans la file. Sous verrou ; verrou trop longtemps pris : boîte de secours. */
-async function enqueue(st, events) {
+export async function enqueue(st, events) {
   if (!events.length) return;
   const done = await withLock('verrou', () => {
     const lines = readQueue();
@@ -228,7 +228,7 @@ async function enqueue(st, events) {
 }
 
 /** La séance connue, ou créée à la volée (plugin installé en cours de route) avec un `session_start` de reprise. */
-async function ensureSession(input, { currentPrompt } = {}) {
+export async function ensureSession(input, { currentPrompt } = {}) {
   const sid = safeSid(input.session_id);
   if (!sid) return null;
   let st = readState(sid);
@@ -261,7 +261,7 @@ function retryAfterOf(v) {
   return Number.isFinite(d) ? Math.max(0, d - Date.now()) : undefined;
 }
 
-async function api(method, path, token, body, timeoutMs = 10000) {
+export async function api(method, path, token, body, timeoutMs = 10000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -885,7 +885,10 @@ export async function cmdTask(args) {
   if (a.action === 'avancer') {
     const id = String(a.id ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 100);
     if (!id || !['en_cours', 'faite'].includes(a.etat)) return { text: 'Indiquez « id » (donné par l’action « lister ») et « etat » : « en_cours » ou « faite ». La validation reste à la personne.', error: true };
-    const res = await api('POST', `tasks/${encodeURIComponent(id)}`, token, { repo: repo.hash, etat: a.etat }, 15000);
+    // Lot 8 : « par » (quelle IA a fait la tâche) n'est envoyé que si le serveur annonce la fonction « team ».
+    const par = a.par && typeof a.par === 'object' && ['claude', 'codex'].includes(a.par.ia) && hasFeature(repo.hash, 'team')
+      ? { ia: a.par.ia, ...(typeof a.par.modele === 'string' && a.par.modele.trim() ? { modele: filterSecrets(a.par.modele).replace(/\s+/g, ' ').trim().slice(0, 60) } : {}) } : null;
+    const res = await api('POST', `tasks/${encodeURIComponent(id)}`, token, { repo: repo.hash, etat: a.etat, ...(par ? { par } : {}) }, 15000);
     if (res.status === 403 && errorParts(res.json, res.status).code === 'TASK_OF_PERSON') return { text: 'Cette tâche est confiée à la personne : seule elle la fait avancer dans Kitrys.', error: true };
     if (res.status !== 200) return fail('La tâche n’a pas avancé', res);
     return { text: `Tâche mise « ${a.etat === 'faite' ? 'faite' : 'en cours'} » dans Kitrys (la personne la valide).`, error: false };
@@ -968,7 +971,10 @@ async function cmdSessionStart(input, token) {
   const res = await resolveRepo(token, repo, input.cwd);
   if (res.status === 200) saveServerFacts(repo.hash, res.json);
   const notice = res.status === 200 ? updateNotice(res.json?.plugin?.latest) : '';
-  const emit = (ctx) => { const out = { ...(notice ? { systemMessage: notice } : {}), ...(ctx ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } } : {}) }; if (Object.keys(out).length) process.stdout.write(JSON.stringify(out)); };
+  // Lot 8 : l'équipe d'IA (Codex…) ; sans la fonction « team » ou équipe éteinte, rien n'est envoyé ni ajouté au contexte.
+  let teamCtx = '';
+  if (res.status === 200 && hasFeature(repo.hash, 'team')) { try { teamCtx = await (await import('./kitrys-ia.mjs')).sessionTeamContext(token, sid, repo.hash); } catch (e) { log(`équipe d'IA : ${e?.message}`); } }
+  const emit = (ctx0) => { const ctx = [ctx0, teamCtx].filter(Boolean).join('\n'); const out = { ...(notice ? { systemMessage: notice } : {}), ...(ctx ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } } : {}) }; if (Object.keys(out).length) process.stdout.write(JSON.stringify(out)); };
   if (res.status === 200 && res.json?.state === 'linked') {
     const textLevel = res.json.capture?.textLevel || 'title';
     saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel, summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });

@@ -70,3 +70,17 @@ votre geste** : tapez `/kitrys:mettre-a-jour` (outil `kitrys_mettre_a_jour`), qu
 **Marketplaces**, choisir `kitrys`, activer la mise à jour automatique.
 
 Pour les tests, `KITRYS_CLAUDE_BIN` remplace la commande `claude`, et `KITRYS_HOME` le dossier `~/.kitrys`.
+
+## L'équipe d'IA
+
+Le plugin peut faire travailler les autres IA déjà installées sur votre ordinateur (Codex d'abord), selon la méthode et les
+pourcentages que vous choisissez dans la page « Brancher Claude » de Kitrys. **Rien n'est confié à une autre IA que Claude tant que
+vous ne l'avez pas activé** : le code du lot part alors chez le fournisseur de cette IA.
+
+- **Méthodes** : rapide (le plus vite, plusieurs lots en parallèle), équilibrée, économe (le moins de forfait possible).
+- **Détection** : le plugin repère Codex (programme + connexion déjà faite) sans rien lancer et sans jamais lire votre fichier de connexion.
+- **Sécurité** : Codex travaille seulement dans un dossier de travail dédié (jamais le dépôt principal ni `main`), ne lit ni `.env`, ni clés,
+  ni `~/.ssh`, et ne reçoit aucune variable d'environnement contenant TOKEN, SECRET, PASSWORD ou API_KEY. Il ne fait ni commit ni push.
+- **Relecture** : par une séance neuve en lecture seule, toujours ou seulement pour les lots sensibles (réglage Kitrys).
+- **Suivi** : Kitrys montre quelle IA a fait chaque tâche. Le registre local est `~/.kitrys/ia.jsonl` (30 jours).
+- **Commandes** : `node scripts/kitrys-ia.mjs etat | choisir | confier | suite | fait` (voir la compétence `repartir-entre-ias`).

@@ -75,6 +75,7 @@ export const TASK_TOOL = {
       id: { type: 'string', description: 'Avec « avancer » : l’identifiant de la tâche, donné par « lister ».' },
       etat: { type: 'string', enum: ['en_cours', 'faite'], description: 'Avec « avancer ».' },
       sid: { type: 'string', description: 'Facultatif : l’identifiant de la séance, s’il est connu.' },
+      par: { type: 'object', description: 'Avec « avancer » : quelle IA a fait la tâche (envoyé seulement si Kitrys gère l’équipe d’IA).', properties: { ia: { type: 'string', enum: ['claude', 'codex'] }, modele: { type: 'string', maxLength: 60 } }, required: ['ia'] },
     },
     required: ['action'],
   },
