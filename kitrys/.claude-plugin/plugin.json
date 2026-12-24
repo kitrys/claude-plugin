@@ -1,7 +1,7 @@
 {
   "name": "kitrys",
-  "version": "0.28.0",
-  "description": "Travailler dans un projet Kitrys (lire le projet, créer et relier des tâches, remonter son travail), déposer des CV dans le vivier, chercher des prospects, et suivre ses séances Claude Code (demandes, tâches, sous-agents, commits, ce que Claude attend) dans les projets rattachés.",
+  "version": "0.29.0",
+  "description": "Travailler dans un projet Kitrys (lire le projet, créer et relier des tâches, remonter son travail), déposer des CV dans le vivier, chercher des prospects, recruter avec Kitrys Talents, et suivre ses séances Claude Code (demandes, tâches, sous-agents, commits, ce que Claude attend) dans les projets rattachés.",
   "author": {
     "name": "Kitrys"
   },
