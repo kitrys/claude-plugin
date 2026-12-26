@@ -26,6 +26,11 @@ La commande est donnée dans ce contexte : `node "<plugin>/scripts/kitrys-ia.mjs
    faites le lot avec ce sous-agent.
 4. Reprise : `suite <dossier> "corrections"` (deux reprises au plus).
 
+## Plusieurs comptes
+
+Codex travaille avec le compte ChatGPT choisi pour le projet dans Kitrys, sinon avec le compte par défaut. Forfait épuisé : ne changez **jamais**
+de compte vous-même (ni variable `CODEX_HOME` ou `CLAUDE_CONFIG_DIR`) ; Claude fait le lot ou la tâche attend. Voir les comptes : `/kitrys:comptes`.
+
 ## Les trois méthodes
 
 - **Rapide** : des lots indépendants en parallèle, un dossier de travail chacun (3 lots Codex à la fois au plus).

@@ -4,10 +4,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { homedir } from 'node:os';
 import { isAbsolute, basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { filterSecrets } from './secret-filter.mjs';
+import { accountId, claudeCompte, deviceName, loadForfait, machine, noteCompte, saveForfait } from './kitrys-comptes.mjs';
 
 export const QUEUE_MAX_BYTES = 5 * 1024 * 1024;
 export const QUEUE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -167,11 +168,19 @@ function writeQueue(lines) { ensureHome(); const f = file('file-attente.jsonl');
 // Ce que le serveur sait faire (`features` de `resolve`), gardé par dossier dans depots.json : un ancien serveur n'en annonce aucune.
 export const featuresOf = (repoHash) => new Set(Array.isArray(depots()[repoHash]?.features) ? depots()[repoHash].features : []);
 export const hasFeature = (repoHash, name) => featuresOf(repoHash).has(name);
+/** Lot 9 : le compte ChatGPT choisi pour le projet (tous ses identifiants), ou undefined (compte par défaut). */
+const codexChoice = (project) => (Array.isArray(project?.codexAccountIds) ? project.codexAccountIds.filter((x) => typeof x === 'string' && /^[0-9a-f]{16,64}$/.test(x)).slice(0, 20) : undefined);
+/** Lot 9 : avant de confier un lot, on relit le choix fait dans Kitrys (dossier déjà rattaché seulement). */
+export async function refreshRepo(token, repo, cwd) {
+  if (!token || !depots()[repo.hash]?.linked || !hasFeature(repo.hash, 'accounts')) return;
+  const res = await resolveRepo(token, repo, cwd);
+  if (res.status === 200 && res.json?.state === 'linked') saveServerFacts(repo.hash, res.json);
+}
 /** Note ce que dit `resolve` du serveur (fonctions et dernière version du plugin). */
 function saveServerFacts(repoHash, json) {
   const features = Array.isArray(json?.features) ? json.features.filter((x) => typeof x === 'string').slice(0, 20) : [];
   const latest = typeof json?.plugin?.latest === 'string' && /^\d+\.\d+\.\d+/.test(json.plugin.latest) ? json.plugin.latest.slice(0, 20) : '';
-  saveDepot(repoHash, { features, pluginLatest: latest });
+  saveDepot(repoHash, { features, pluginLatest: latest, codexAccountIds: codexChoice(json?.project) });
 }
 
 // Boîte de secours `recus/` : quand le verrou de la file reste pris, l'événement n'est jamais perdu, il est déposé ici (un fichier chacun)
@@ -185,16 +194,18 @@ function dropInBox(st, events) {
     if (!existsSync(statePath(st.sid))) { try { writeFileSync(statePath(st.sid), JSON.stringify({ ...st, seq: 0 }), { flag: 'wx', mode: 0o600 }); } catch { /* déjà posé par un autre */ } }
     const name = `${String(nowMs()).padStart(15, '0')}-${String(process.pid).padStart(7, '0')}-${randomBytes(4).toString('hex')}.json`;
     const f = join(boxDir(), name); const tmp = `${f}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ q: nowMs(), st, events }), { mode: 0o600 }); renameSync(tmp, f);
+    writeFileSync(tmp, JSON.stringify({ q: nowMs(), st, events, a: sessionAccount() }), { mode: 0o600 }); renameSync(tmp, f);
     return true;
   } catch (e) { log(`boîte de secours : ${e?.message}`); return false; }
 }
+/** L'empreinte du compte Claude de la séance ; vide si elle ne peut pas être lue (l'événement part sans origine). */
+function sessionAccount() { try { return accountId(claudeCompte()); } catch { return ''; } }
 /** Numérote et range des événements d'une séance dans `lines`, puis note l'état de la séance. À appeler sous le verrou de la file. */
-function applyEvents(lines, st, events, q) {
+function applyEvents(lines, st, events, q, a) {
   const cur = readState(st.sid) || st;
   for (const [kind, data, at] of events) {
     cur.seq = (cur.seq || 0) + 1;
-    lines.push({ k: `${cur.sid}:${cur.seq}`, repo: cur.repo.hash, q, e: { sid: cur.sid, seq: cur.seq, at: at || new Date(q).toISOString(), kind, data } });
+    lines.push({ k: `${cur.sid}:${cur.seq}`, repo: cur.repo.hash, q, ...(a ? { a } : {}), e: { sid: cur.sid, seq: cur.seq, at: at || new Date(q).toISOString(), kind, data } });
   }
   writeState(cur.sid, { ...cur, ...st, seq: cur.seq, caughtUp: st.caughtUp ?? cur.caughtUp, tasks: st.tasks ?? cur.tasks, lastTasks: st.lastTasks ?? cur.lastTasks, pos: st.pos ?? cur.pos, lastCommit: st.lastCommit ?? cur.lastCommit });
 }
@@ -207,7 +218,7 @@ function mergeBox(lines) {
     const f = join(boxDir(), name);
     try {
       const item = JSON.parse(readFileSync(f, 'utf8'));
-      if (nowMs() - (item.q || 0) <= BOX_MAX_AGE_MS && item?.st?.sid && Array.isArray(item.events)) applyEvents(lines, item.st, item.events, item.q || nowMs());
+      if (nowMs() - (item.q || 0) <= BOX_MAX_AGE_MS && item?.st?.sid && Array.isArray(item.events)) applyEvents(lines, item.st, item.events, item.q || nowMs(), item.a);
     } catch (e) { log(`boîte de secours illisible : ${name}`); }
     rmSync(f, { force: true }); n++;
   }
@@ -220,7 +231,7 @@ export async function enqueue(st, events) {
   const done = await withLock('verrou', () => {
     const lines = readQueue();
     mergeBox(lines);
-    applyEvents(lines, st, events, nowMs());
+    applyEvents(lines, st, events, nowMs(), sessionAccount());
     writeQueue(trimQueue(lines));
     return true;
   }, { waitMs: Number(process.env.KITRYS_LOCK_WAIT_MS) || 3000 });
@@ -332,7 +343,7 @@ async function sendLoop({ retryDelays, persistent, pauseMs, stayMs }) {
     const ready = readQueue().filter((l) => linked[l.repo]?.linked === true);
     if (!ready.length) return { removed, stop: false };
     const batch = []; let bytes = 0;
-    for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES) break; batch.push(l); }
+    for (const l of ready) { bytes += Buffer.byteLength(JSON.stringify(l.e)) + 1; if (batch.length >= BATCH_MAX || bytes > BATCH_MAX_BYTES || (batch.length && l.a !== batch[0].a)) break; batch.push(l); } // un seul compte par envoi
     // Un serveur qui ne connaît pas encore un type ou un champ le refuserait : on n'envoie que ce qu'il a annoncé.
     const silent = new Set(); const sendable = [];
     for (const l of batch) {
@@ -359,8 +370,10 @@ async function sendLoop({ retryDelays, persistent, pauseMs, stayMs }) {
 /** Envoie un lot ; un lot refusé en entier est coupé en deux jusqu'à isoler l'événement fautif. Rend `{ drop: Set, stop?: 'retry'|'paused'|'kept', retryAfterMs }`. */
 async function deliver(batch, ctx) {
   let res = null;
+  // Lot 9 : l'ordinateur et le compte, seulement si le serveur les attend.
+  const origin = batch[0].a && batch.every((l) => featuresOf(l.repo).has('accounts')) ? { origin: { machine: machine(), account: { id: batch[0].a, ai: 'claude' } } } : {};
   for (let attempt = 0; attempt <= ctx.retryDelays.length; attempt++) {
-    res = await api('POST', 'events', ctx.token, { client: { tool: 'claude-code', version: pluginVersion() }, events: batch.map((l) => l.e) });
+    res = await api('POST', 'events', ctx.token, { client: { tool: 'claude-code', version: pluginVersion() }, events: batch.map((l) => l.e), ...origin });
     if (res.status !== 0 && res.status < 500 && res.status !== 429) break;
     if (attempt < ctx.retryDelays.length) await sleep(res.status === 429 && res.retryAfterMs !== undefined ? Math.min(res.retryAfterMs, 5 * 60 * 1000) : ctx.retryDelays[attempt]);
   }
@@ -813,7 +826,14 @@ export async function cmdMap(args) {
   if (!token) return { text: `${NOT_CONNECTED} La carte n’a pas été lue.`, error: true };
   const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   const repo = repoIdentity(process.env.CLAUDE_PROJECT_DIR || process.cwd());
-  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint' && a.action !== 'jalons') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint d’une semaine (du lundi au dimanche par défaut), « jalons » pour proposer des jalons de livraison.', error: true };
+  if (a.action !== 'lire' && a.action !== 'ecrire' && a.action !== 'sprint' && a.action !== 'jalons' && a.action !== 'tests') return { text: 'Indiquez action : « lire » pour voir la carte, « ecrire » pour la réécrire, « sprint » pour proposer un sprint d’une semaine (du lundi au dimanche par défaut), « jalons » pour proposer des jalons de livraison, « tests » pour noter des résultats de tests.', error: true };
+  if (a.action === 'tests') {
+    // Lot 10 : résultats de tests réellement lancés (la preuve passe le filtre des secrets) ; jamais une validation.
+    const tests = (Array.isArray(a.tests) ? a.tests : []).slice(0, 100).map((x) => (x && typeof x === 'object' ? { ...x, ...(typeof x.preuve === 'string' ? { preuve: filterSecrets(x.preuve).slice(0, 200) } : {}) } : x));
+    const res = await api('POST', 'map/tests', token, { repo: repo.hash, tests }, 20000);
+    if (res.status !== 200) return { text: `Les tests n’ont pas été notés (${errorParts(res.json, res.status).code}) : ${(errorParts(res.json, res.status).message || 'réessaie plus tard').slice(0, 500)}`, error: true };
+    return { text: String(res.json?.text || 'Tests notés.'), error: false };
+  }
   if (a.action === 'jalons') {
     // Lot 6g : Claude PROPOSE des jalons de livraison ; la personne les valide (et fait tout le reste) dans Kitrys.
     const ids = (x) => (Array.isArray(x) ? x.slice(0, 60).map((v) => String(v).slice(0, 70)) : []);
@@ -839,6 +859,7 @@ export async function cmdMap(args) {
     out.push('', 'Procédure de test (Testeur, @test) : sous chaque « ✓ critère », indentée de 2 espaces de plus : « ? Avant : conditions » (3 au plus), « 1. action » (8 au plus), « = Attendu : résultat », facultatif « → Lien : https://kitrys.com/… ». Vous écrivez la procédure, jamais la validation : la personne seule coche dans Kitrys.');
     out.push('', 'Spécification ou réalisation : une demande dont vous rendez un plan ou une question qui attend la personne est une SPÉCIFICATION (Kitrys la repère seul ; vous pouvez écrire « - titre [t:id] @spec ») : sa validation vaut accord pour réaliser le plan. Une demande codée directement est une RÉALISATION. Vous ne donnez jamais l’accord vous-même.');
     out.push('', 'Lignes « - … [t:id] » = tâches existantes ; « [n:id] » = modules existants ; une ligne sans [n:…] est un module à créer. Les tâches ne se créent pas dans ce texte : utilisez « taches » avec action « ecrire ».');
+    out.push('', FEATURES_TEXT);
     if (Array.isArray(j.pinned) && j.pinned.length) out.push(`Tâches placées à la main par la personne (ne les déplacez pas) : ${j.pinned.join(', ')}.`);
     if (j.nameLocked) out.push('La personne a nommé le projet : ne le renommez pas (vous pouvez proposer un nom dans votre réponse).');
     if (j.state === 'proposed') out.push('Un rangement proposé attend la validation de la personne dans Kitrys.');
@@ -955,6 +976,19 @@ export async function cmdUpdate() {
   return { text: 'Le plugin Kitrys est mis à jour. Tapez /reload-plugins (ou redémarrez Claude Code) pour utiliser la nouvelle version.', error: false };
 }
 
+// Lot 10 : la consigne de tous les jours, courte.
+export const FEATURES_TEXT = 'Fonctionnalités : une demande se rattache à une fonctionnalité existante du projet ou en crée une ; un correctif n’est pas une fonctionnalité. Titre et phrase « ~ » simples (bon : « Payer en ligne » ; mauvais : « PaymentService »), le technique reste dans les tâches. À la fin, lancez les tests utiles et notez leur résultat avec kitrys_carte, action « tests » (identifiants « [e:…] » de « lire » avec complet: true ; preuve obligatoire). Ne cochez rien sans test ; la validation reste à la personne.';
+export const ANALYSE_TEXT = 'Ce projet Kitrys n’a pas encore de carte alors que ce dossier contient du code : proposez à la personne, une seule fois, de taper /kitrys:analyser (ses fonctionnalités existantes s’afficheront dans Kitrys). Sinon, ne faites rien.';
+const CODE_MARKS = ['package.json', 'src', 'app', 'lib', 'pom.xml', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'composer.json', 'Gemfile', 'pubspec.yaml', 'index.html'];
+
+/** La consigne des fonctionnalités (si le serveur sait les servir) et, une seule fois par dossier, la proposition d'analyse. */
+function featuresContext(json, repoHash, cwd) {
+  if (!hasFeature(repoHash, 'features')) return '';
+  const ask = json.mapEmpty === true && !depots()[repoHash]?.analyseAsked && CODE_MARKS.some((m) => existsSync(join(cwd || process.cwd(), m)));
+  if (ask) saveDepot(repoHash, { analyseAsked: true });
+  return [FEATURES_TEXT, ask ? ANALYSE_TEXT : ''].filter(Boolean).join('\n');
+}
+
 async function cmdSessionStart(input, token) {
   const sid = safeSid(input.session_id); if (!sid) return;
   pruneStates();
@@ -980,7 +1014,7 @@ async function cmdSessionStart(input, token) {
     saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel, summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
     await patchState(sid, { linked: true, textLevel });
     spawnSend();
-    emit([projectLine(res.json.project), await pendingAnswersContext(sid, token), await pendingInboxContext(sid, repo.hash, token)].filter(Boolean).join('\n'));
+    emit([projectLine(res.json.project), featuresContext(res.json, repo.hash, input.cwd), await pendingAnswersContext(sid, token), await pendingInboxContext(sid, repo.hash, token)].filter(Boolean).join('\n'));
     return;
   }
   if (res.status === 200 && res.json?.state === 'unknown') {
@@ -1358,21 +1392,23 @@ export function publicExpects(ex, level, summary) {
   return out;
 }
 
-/** La valeur de la barre d'état (`~/.kitrys/forfait.json`), si elle date de moins de 15 minutes. */
+const forfait = () => { try { return loadForfait(); } catch { return null; } };
+
+/** La valeur de la barre d'état du compte de la séance (`~/.kitrys/forfait/<compte>.json`), si elle date de moins de 15 minutes. */
 export function readForfait() {
-  const f = readJson(file('forfait.json'), null);
+  const f = forfait();
   return f && Number.isFinite(f.pct) && nowMs() - (f.at || 0) < 15 * 60 * 1000 ? f.pct : null;
 }
 
 /** Lot 6d : part de la semaine déjà utilisée (barre d'état), ou null. */
 export function readWeek() {
-  const f = readJson(file('forfait.json'), null);
+  const f = forfait();
   return f && Number.isFinite(f.weekPct) && nowMs() - (f.at || 0) < 15 * 60 * 1000 ? f.weekPct : null;
 }
 
 /** Fin de la tranche de 5 h en millisecondes (Claude Code la donne en secondes), ou undefined. */
 export function readResetsAt() {
-  const r = readJson(file('forfait.json'), null)?.resetsAt;
+  const r = forfait()?.resetsAt;
   const n = typeof r === 'string' ? Date.parse(r) : Number(r);
   if (!Number.isFinite(n) || n <= 0) return undefined;
   const ms = n < 1e12 ? n * 1000 : n;
@@ -1482,13 +1518,13 @@ async function cmdResumed(input) {
   spawnSend();
 }
 
-/** Barre d'état facultative : range le % de la tranche de 5 h (donné par Claude Code) dans `~/.kitrys/forfait.json` et affiche une ligne courte. */
+/** Barre d'état facultative : range le % de la tranche de 5 h (donné par Claude Code) dans le fichier du compte et affiche une ligne courte. */
 export function cmdStatusline(raw) {
   let j = {}; try { j = JSON.parse(raw || '{}'); } catch { j = {}; }
   const pct = j?.rate_limits?.five_hour?.used_percentage;
   if (!Number.isFinite(pct)) return '';
   const v = Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
-  try { writeJson(file('forfait.json'), { pct: v, at: nowMs(), ...(Number.isFinite(j?.rate_limits?.seven_day?.used_percentage) ? { weekPct: Math.max(0, Math.min(100, Math.round(j.rate_limits.seven_day.used_percentage * 10) / 10)) } : {}), ...(j?.rate_limits?.five_hour?.resets_at ? { resetsAt: j.rate_limits.five_hour.resets_at } : {}) }); } catch { /* sans effet */ }
+  try { saveForfait({ pct: v, at: nowMs(), ...(Number.isFinite(j?.rate_limits?.seven_day?.used_percentage) ? { weekPct: Math.max(0, Math.min(100, Math.round(j.rate_limits.seven_day.used_percentage * 10) / 10)) } : {}), ...(j?.rate_limits?.five_hour?.resets_at ? { resetsAt: j.rate_limits.five_hour.resets_at } : {}) }); } catch { /* sans effet */ }
   return `Tranche de 5 h : ${Math.round(v)} %`;
 }
 
@@ -1506,7 +1542,7 @@ export async function cmdLink(projectId, cwd = process.cwd()) {
   const repo = repoIdentity(cwd);
   const res = await api('POST', 'links', token, { repo: repo.hash, name: repo.name, projectId: String(projectId || '') });
   if (res.status !== 200) return res.status === 403 ? 'Impossible de rattacher ce dossier à ce projet : vous n’avez pas le droit d’y écrire, ou il n’est pas dans l’espace de cette clé.' : 'Le rattachement n’a pas abouti. Réessayez plus tard.';
-  saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel: res.json.capture?.textLevel || 'title', summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title });
+  saveDepot(repo.hash, { linked: res.json.capture?.enabled !== false, textLevel: res.json.capture?.textLevel || 'title', summary: res.json.capture?.summary === true, waitForGo: res.json.capture?.waitForGo === true, project: res.json.project?.title, codexAccountIds: codexChoice(res.json.project) });
   await flush();
   return `C’est fait : ce dossier est rattaché au projet « ${res.json.project?.title ?? ''} ». Les séances suivantes y seront visibles (les titres des demandes seulement).`;
 }
@@ -1517,9 +1553,9 @@ export const HISTORY_MAX_FILES = 2000;
 export const HISTORY_MAX_DAYS = 180;
 export const HISTORY_BATCH = 500;
 export const HISTORY_FILE_MAX_BYTES = 50 * 1024 * 1024;
-const claudeProjects = () => join(process.env.KITRYS_CLAUDE_DIR || join(homedir(), '.claude'), 'projects');
+const claudeProjects = () => join(process.env.KITRYS_CLAUDE_DIR || process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
 
-/** Les transcripts `~/.claude/projects/*\/*.jsonl` des 180 derniers jours, les plus récents d'abord, 2 000 au plus. Lecture seule. */
+/** Les transcripts du compte de la séance, `~/.claude/projects/*\/*.jsonl` des 180 derniers jours, les plus récents d'abord, 2 000 au plus. Lecture seule. */
 export function listTranscripts() {
   const out = [];
   const limit = nowMs() - HISTORY_MAX_DAYS * 86400000;
@@ -1562,7 +1598,6 @@ async function linkFromKitrys(token, repo) {
 // ── Connexion en un clic, sans clé à copier (lot 4d) ──────────────────────
 
 const pendingFile = () => file('connexion.json');
-const deviceName = () => { try { return hostname().replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'ordinateur'; } catch { return 'ordinateur'; } };
 /** Ouvre la page dans le navigateur (échec silencieux ; `KITRYS_NO_OPEN=1` pour les tests). */
 function openBrowser(url) {
   if (process.env.KITRYS_NO_OPEN === '1' || !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9\/._#?=-]*$/.test(url)) return;
@@ -1692,7 +1727,11 @@ const COMMANDS = { 'session-start': cmdSessionStart, prompt: cmdPrompt, tasks: c
 export async function main(argv) {
   const cmd = argv[0];
   try {
-    if (cmd === 'session-start') writeStatuslineWrapper();
+    if (cmd === 'session-start') {
+      writeStatuslineWrapper();
+      // Lot 9 : un dossier de compte Claude à part est retenu (liste des comptes, dossiers interdits à Codex).
+      try { if (process.env.CLAUDE_CONFIG_DIR) noteCompte('claude', process.env.CLAUDE_CONFIG_DIR); } catch (e) { log(`comptes : ${e?.message}`); }
+    }
     if (cmd === 'envoyer') { await flush({ persistent: true, ...(process.env.KITRYS_RETRY_MS === '0' ? { retryDelays: [] } : {}), ...(Number(process.env.KITRYS_PAUSE_MS) >= 0 && process.env.KITRYS_PAUSE_MS ? { pauseMs: Number(process.env.KITRYS_PAUSE_MS) } : {}) }); return 0; }
     if (cmd === 'planifier') { console.log(await cmdPlan(argv[1], await readRaw())); return 0; }
     if (cmd === 'historique-choisi') { const t = readToken(); if (t) await sendChosen(t); return 0; }

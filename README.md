@@ -13,6 +13,8 @@ Ressources pour brancher Claude (Claude Code, puis Claude) sur Kitrys. Lot F de 
   `competences/vivier/deposer-cv/`, la source ; un test vérifie qu'elles restent identiques.
 - `kitrys/skills/recruter/` (`SKILL.md` et `RECHERCHES.md`) et `/kitrys:recruter` (version 0.29.0) : Kitrys Talents, outils `talents_…`
   (missions, candidats, messages validés par la personne, réponses). Distinct de `prospecter` (clients) et de `vivier-deposer-cv` (CV).
+- `/kitrys:analyser` et `/kitrys:comptes` (version 0.30.0) : les fonctionnalités d'un projet existant dans Kitrys, et plusieurs comptes Claude ou
+  ChatGPT, sur plusieurs ordinateurs (vous vous connectez toujours vous-même ; Kitrys ne reçoit ni adresse ni jeton)
 
 Essai local : `claude --plugin-dir claude-plugin/kitrys`, avec `KITRYS_MCP_URL=http://localhost:<port>/api/v1/public/mcp` et le jeton d'un
 agent créé sur une pile isolée.
