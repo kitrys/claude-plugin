@@ -32,7 +32,7 @@ export const HISTORY_TOOL = {
 
 export const CONNECT_TOOL = {
   name: 'kitrys_connecter',
-  description: 'Connecte Claude Code à Kitrys en un clic : une page Kitrys s’ouvre, la personne vérifie le code et clique sur Autoriser (rien à copier). Rattache aussi le dossier courant. À appeler seulement quand la personne tape /kitrys:connecter.',
+  description: 'Connecte Claude Code à Kitrys : le premier appel ouvre une page et rend un code, à montrer aussitôt à la personne pour qu’elle le recopie dans la page ; un second appel attend sa réponse. Rattache aussi le dossier courant. À appeler seulement quand la personne tape /kitrys:connecter.',
   inputSchema: { type: 'object', properties: {} },
 };
 
@@ -108,7 +108,7 @@ export async function handle(msg) {
       }
       if (params?.name === CONNECT_TOOL.name) {
         const text = await cmdConnect();
-        return ok(id, { content: [{ type: 'text', text }], isError: !/^(Connecté|Déjà connecté)/.test(text) });
+        return ok(id, { content: [{ type: 'text', text }], isError: !/^(Connecté|Déjà connecté|Code de connexion)/.test(text) });
       }
       if (params?.name === MAP_TOOL.name) {
         const r = await cmdMap(params.arguments);

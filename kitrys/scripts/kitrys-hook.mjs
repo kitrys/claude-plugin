@@ -1617,21 +1617,22 @@ function saveToken(secret) {
 /** Rattache le dossier courant (sans effet de bord s'il l'est déjà). */
 async function linkCurrent(token) { try { return await linkFromKitrys(token, repoIdentity(process.cwd())); } catch { return false; } }
 
-/** Mène la connexion jusqu'au bout (au plus 120 s) ; une demande non terminée est reprise au prochain appel. Rend `{ connected, text }`. */
+/** Premier appel : ouvre la demande et rend tout de suite le code, que la personne recopie dans la page. Appels suivants : attendent sa réponse (au plus 120 s). Rend `{ connected, text }`. */
 export async function connectFlow() {
   const existing = readToken();
   if (existing) { rmSync(file('pause.json'), { force: true }); await linkCurrent(existing); return { connected: true, already: true, text: 'Déjà connecté à Kitrys.' }; }
   let pend = readJson(pendingFile(), null);
   if (!pend || !pend.pairingId || Date.parse(pend.expiresAt) <= nowMs()) {
-    const res = await api('POST', 'connect/start', null, { device: deviceName() }, 10000);
+    const res = await api('POST', 'connect/start', null, { device: deviceName(), codeShown: true }, 10000);
     if (res.status !== 200 || !res.json?.pairingId) return { connected: false, text: res.status === 429 ? 'Trop de demandes de connexion : patientez quelques minutes, puis retapez /kitrys:connecter.' : 'Impossible de joindre Kitrys pour le moment. Réessayez dans un instant avec /kitrys:connecter.' };
     pend = { pairingId: res.json.pairingId, code: String(res.json.code), url: String(res.json.url), expiresAt: new Date(nowMs() + Number(res.json.expiresIn || 600) * 1000).toISOString(), interval: Number(res.json.interval) || 3 };
     ensureHome(); writeJson(pendingFile(), pend);
     openBrowser(pend.url);
+    return { connected: false, text: `Code de connexion : ${pend.code}\nUne page Kitrys vient de s’ouvrir (sinon : ${pend.url}). Recopiez-y ce code, puis cliquez sur Autoriser. Ne donnez ce code à personne.\n(Claude : montrez d’abord ce code à la personne, puis rappelez cet outil une fois pour attendre sa réponse.)` };
   }
   const every = Number(process.env.KITRYS_CONNECT_POLL_MS) || (pend.interval || 3) * 1000;
   const until = Date.now() + (Number(process.env.KITRYS_CONNECT_MAX_MS) || 120000);
-  const waiting = `Une page Kitrys vient de s’ouvrir (sinon : ${pend.url}). Vérifiez que le code est ${pend.code}, puis cliquez sur Autoriser. Ensuite, retapez /kitrys:connecter.`;
+  const waiting = `Kitrys attend votre réponse. Recopiez le code ${pend.code} dans la page ${pend.url}, puis cliquez sur Autoriser. Ensuite, retapez /kitrys:connecter.`;
   for (;;) {
     const res = await api('POST', 'connect/poll', null, { pairingId: pend.pairingId }, 10000);
     const st = res.status === 200 ? res.json?.status : '';
@@ -1655,7 +1656,7 @@ function inviteToConnect() {
   const f = file('invitation.json');
   if (nowMs() - (readJson(f, { at: 0 }).at || 0) < 3 * 24 * 3600 * 1000) return;
   try { writeJson(f, { at: nowMs() }); } catch { return; }
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Kitrys n’est pas connecté : proposez à la personne de taper /kitrys:connecter (une page s’ouvre, elle clique sur Autoriser). Sinon, ne faites rien.' } }));
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Kitrys n’est pas connecté : proposez à la personne de taper /kitrys:connecter (une page s’ouvre, elle y recopie le code affiché). Sinon, ne faites rien.' } }));
 }
 
 export async function sendChosen(token) {
