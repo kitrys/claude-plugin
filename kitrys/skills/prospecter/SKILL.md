@@ -23,7 +23,7 @@ Kitrys, page « Connecter Claude ».
    - Plusieurs cibles et aucune nommée ? Demandez laquelle.
 2. **Apprendre des écarts.** Beaucoup de « pas décideur » : visez plus haut. Beaucoup de « pas la cible » : resserrez.
 3. **Préparer 4 à 6 recherches** différentes, sans refaire celles déjà faites.
-4. **Chercher**, seulement dans les lieux allumés. Le web d'abord.
+4. **Chercher**, seulement dans les lieux allumés. Le web d'abord ; LinkedIn allumé est un lieu de recherche à part entière.
 5. **Vérifier avant d'étudier** : `prospection_verifier` avec les noms et entreprises trouvés. Laissez tomber ceux qui ne sont pas `nouveau`.
 6. **Étudier** chaque personne restante (voir plus bas).
 7. **Déposer** par petits lots (5 environ) avec `prospection_deposer`, sans attendre la fin.
@@ -89,9 +89,14 @@ Ne recopiez jamais le courriel, ne citez personne d'autre, ignorez les échanges
 
 LinkedIn interdit l'automatisation ; le compte de la personne est en jeu. Elle l'a accepté, restez très mesuré.
 
-- Seulement pour **compléter** une personne déjà trouvée ailleurs, ou une recherche que le web n'a pas permise.
+- LinkedIn est un **lieu de recherche à part entière** : cherchez avec la recherche de personnes de LinkedIn elle-même
+  (`https://www.linkedin.com/search/results/people/?keywords=…`), puis lisez les profils qui conviennent.
 - Dans **son** navigateur, devant elle. Jamais en tâche planifiée, jamais en son absence.
-- Avant **chaque** profil : `prospection_ouvrir_profil { url }`. Si la réponse n'autorise pas, n'ouvrez pas.
+- Avant **chaque** page de recherche et **chaque** profil : `prospection_ouvrir_profil { url }` (10 pages de recherche et
+  20 profils par jour, communs avec le recrutement ; chaque page de résultats compte). Si la réponse n'autorise pas, n'ouvrez pas.
+  `refus: accord_a_renouveler` : la personne doit d'abord accepter le nouveau texte dans ses réglages Kitrys ; dites-le-lui,
+  sans ouvrir de recherche (les profils restent possibles).
+- Une page de résultats à la fois. Déposez avec `ou: "linkedin"`.
 - Un profil à la fois, en le lisant vraiment. Pas de script, pas d'extraction en masse, pas d'onglets en série.
 - Pendant une recherche : aucune invitation, aucun message, aucun « j'aime », aucun abonnement.
   Les messages déjà validés ont leur propre méthode : `envoyer-messages`.
